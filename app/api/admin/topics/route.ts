@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { normalizeTopicComparableName, normalizeTopicName } from "@/lib/utils/text";
 import { requireAdmin } from "@/lib/server/authGuard";
+import { fetchAllTopics } from "@/lib/server/topicCatalog";
 
 type TopicPayload = {
   id?: string;
@@ -112,20 +113,18 @@ export async function GET(request: Request) {
     const directOnly = searchParams.get("direct") === "true";
     const activeOnly = searchParams.get("active") === "true";
     const supabase = createSupabaseAdminClient();
-    let query = supabase
-      .from("topics")
-      .select(TOPIC_COLUMNS)
-      .order("name", { ascending: true });
 
-    if (subjectId) query = query.eq("subject_id", subjectId);
-    if (disciplineId) query = query.eq("discipline_id", disciplineId);
-    if (directOnly) query = query.is("subject_id", null);
-    if (activeOnly) query = query.eq("is_active", true);
+    // Toda combinação de filtros é paginada: uma consulta única parava em 1.000 tópicos
+    // (catálogo global e, por exemplo, ?discipline_id= de Informática sem direct=true).
+    // Os filtros são aplicados no banco antes da paginação, com a mesma semântica de antes.
+    let topics;
+    try {
+      topics = await fetchAllTopics(supabase, TOPIC_COLUMNS, { subjectId, disciplineId, directOnly, activeOnly });
+    } catch {
+      throw new Error("Não foi possível carregar os tópicos.");
+    }
 
-    const { data, error } = await query;
-    if (error) throw new Error("Não foi possível carregar os tópicos.");
-
-    return NextResponse.json({ ok: true, message: "Tópicos carregados com sucesso.", topics: data || [] });
+    return NextResponse.json({ ok: true, message: "Tópicos carregados com sucesso.", topics });
   } catch (error) {
     return NextResponse.json(
       { ok: false, message: error instanceof Error ? error.message : "Erro inesperado ao carregar tópicos." },

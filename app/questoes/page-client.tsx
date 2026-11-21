@@ -330,6 +330,7 @@ export default function QuestoesClient({
   disciplines,
   subjects,
   topics,
+  topicsLoadError = false,
   boards,
   initialFilters,
   initialStatusCounts,
@@ -338,6 +339,8 @@ export default function QuestoesClient({
   disciplines: any[];
   subjects: any[];
   topics: any[];
+  // Falha ao carregar o catálogo de tópicos no servidor (≠ catálogo vazio).
+  topicsLoadError?: boolean;
   boards: any[];
   initialFilters?: InitialFilters;
   initialStatusCounts?: Record<string, number>;
@@ -2111,6 +2114,8 @@ export default function QuestoesClient({
               onChange={setTopicIds}
               counts={topicCounts}
               disabled={subjectIds.length === 0 && !disciplineId}
+              loadError={topicsLoadError}
+              onRetry={() => router.refresh()}
             />
 
             <BoardFilterDropdown
@@ -4441,19 +4446,26 @@ function TopicFilterDropdown({
   selectedIds,
   onChange,
   counts = {},
-  disabled = false,
+  disabled: disabledByScope = false,
+  loadError = false,
+  onRetry,
 }: {
   topics: { id: string; name: string }[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
   counts?: Record<string, number>;
   disabled?: boolean;
+  // Catálogo não carregou: o filtro fica indisponível e avisa, em vez de parecer vazio.
+  loadError?: boolean;
+  onRetry?: () => void;
 }) {
+  const disabled = disabledByScope || loadError;
   const [open, setOpen] = useState(false);
   const [draftIds, setDraftIds] = useState<string[]>(selectedIds);
   const [search, setSearch] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const listboxId = `topic-filter-listbox-${useId()}`;
+  const loadErrorId = `topic-filter-error-${useId()}`;
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -4468,6 +4480,7 @@ function TopicFilterDropdown({
   }, [open]);
 
   function getLabel() {
+    if (loadError) return "Tópicos indisponíveis";
     if (disabled) return "Selecione disciplina ou assunto";
     if (selectedIds.length === 0) return "Todos os tópicos";
     if (selectedIds.length === 1) {
@@ -4521,6 +4534,7 @@ function TopicFilterDropdown({
       <button
         type="button"
         disabled={disabled}
+        aria-describedby={loadError ? loadErrorId : undefined}
         onClick={() => {
           setDraftIds(selectedIds);
           setSearch("");
@@ -4544,6 +4558,23 @@ function TopicFilterDropdown({
           />
         </span>
       </button>
+
+      {loadError && (
+        <div id={loadErrorId} role="alert" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="text-xs font-semibold text-amber-300">
+            Não foi possível carregar os tópicos. O filtro por tópico não está sendo aplicado.
+          </p>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="text-xs font-black text-orange-300 underline underline-offset-2"
+            >
+              Tentar novamente
+            </button>
+          )}
+        </div>
+      )}
 
       {open && !disabled && (
         <div className="absolute left-0 top-full z-[9999] mt-2 w-full min-w-0 rounded-2xl border border-white/[0.09] bg-[#0D1B2E] p-3 shadow-2xl shadow-black/50 backdrop-blur-xl sm:min-w-80">

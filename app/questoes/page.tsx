@@ -1,6 +1,7 @@
 import QuestoesClient from "./page-client";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdminPage } from "@/lib/server/authGuard";
+import { fetchAllTopics } from "@/lib/server/topicCatalog";
 import { bankStatusLoadPlan, parseStatusParams } from "@/lib/questions/status-filter";
 
 type InitialFilters = {
@@ -151,10 +152,15 @@ async function getData(initialFilters: InitialFilters) {
     .select("id, name, discipline_id")
     .order("name");
 
-  const { data: topics } = await supabase
-    .from("topics")
-    .select("id, name, subject_id, discipline_id")
-    .order("name");
+  // Catálogo global paginado (uma consulta única parava em 1.000 tópicos). Tudo
+  // ou nada: em falha não há lista parcial e o restante do Banco continua
+  // carregando; topicsLoadError avisa o client para não tratar a falha como
+  // catálogo vazio.
+  let topicsLoadError = false;
+  const topics = await fetchAllTopics(supabase, "id, name, subject_id, discipline_id").catch(() => {
+    topicsLoadError = true;
+    return null;
+  });
 
   const { data: boards } = await supabase
     .from("exam_boards")
@@ -188,6 +194,7 @@ async function getData(initialFilters: InitialFilters) {
     disciplines: disciplines || [],
     subjects: subjects || [],
     topics: topics || [],
+    topicsLoadError,
     boards: boards || [],
     statusCounts,
   };
@@ -235,6 +242,7 @@ export default async function QuestoesPage({
       disciplines={data.disciplines}
       subjects={data.subjects}
       topics={data.topics}
+      topicsLoadError={data.topicsLoadError}
       boards={data.boards}
       initialFilters={initialFilters}
       initialStatusCounts={data.statusCounts}

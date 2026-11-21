@@ -2,6 +2,7 @@ import RevisarQuestoesClient from "./page-client";
 import type { Board, Discipline, Question, Subject } from "./page-client";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdminPage } from "@/lib/server/authGuard";
+import { fetchAllTopics } from "@/lib/server/topicCatalog";
 import { parseReviewStatusParams } from "@/lib/questions/status-filter";
 
 export const dynamic = "force-dynamic";
@@ -137,12 +138,8 @@ async function getData(): Promise<ReviewPageData> {
 
   if (boardsError) throw new Error(boardsError.message);
 
-  const { data: topics, error: topicsError } = await supabase
-    .from("topics")
-    .select("id, name, subject_id, discipline_id")
-    .order("name", { ascending: true });
-
-  if (topicsError) throw new Error(topicsError.message);
+  // Catálogo global paginado (uma consulta única parava em 1.000 tópicos); lança erro em falha, como antes.
+  const topics = await fetchAllTopics(supabase, "id, name, subject_id, discipline_id");
 
   async function fetchAllPages(select: string, withReviewComment: boolean) {
     const PAGE = 1000;

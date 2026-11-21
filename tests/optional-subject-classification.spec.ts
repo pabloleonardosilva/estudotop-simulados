@@ -138,6 +138,10 @@ function modules(db: any) {
     "@/lib/server/authGuard": { requireAdmin: async () => ({ id: "admin-1", full_name: "Admin" }) },
     "@/app/lib/server/auditLogger": { logAdminAction: async () => {}, logSystemError: async () => {} },
     "@/lib/server/simuladoQuestionReprocessing": { reprocessAfterAnswerKeyChange: async () => {} },
+    // GET /api/admin/topics pagina via fetchAllTopics (21/11/2026): carrega o código real, não um stub.
+    "@/lib/server/topicCatalog": loadModule("lib/server/topicCatalog.ts", {
+      "@/lib/server/supabasePagination": loadModule("lib/server/supabasePagination.ts", {}).exports,
+    }).exports,
     "node:crypto": { randomUUID: () => "revision-1" },
   };
 }

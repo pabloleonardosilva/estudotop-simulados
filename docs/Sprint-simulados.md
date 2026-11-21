@@ -1,5 +1,17 @@
 # Sprint Simulados — Documentação Técnica e Funcional
 
+## 21/11/2026 — Catálogo global de Tópicos paginado (commit e push em main; homologação visual pendente)
+
+- **Defeito:** o Gerenciamento de Tópicos mostrava 10 dos 16 tópicos de Google Search; os filtros de Tópico do Banco de Questões e da Revisão e o modal do Banco no editor de Simulados também não recebiam o catálogo completo.
+- **Causa raiz:** leitura da tabela `topics` inteira em consulta única. O PostgREST corta em 1.000 linhas, sem erro, e o banco tem 1.081 tópicos. Os 81 últimos em ordem alfabética não chegavam às telas. Os dados estavam corretos.
+- **Solução:** `fetchAllTopics` (`lib/server/topicCatalog.ts`) sobre o `fetchAllPages` já existente, com ordem `name, id`, conferência do total exato, trava contra laço infinito e regra de tudo ou nada. Aplicado em `app/topicos/page.tsx`, `app/questoes/page.tsx`, `app/questoes/revisar/page.tsx` e em `app/api/admin/topics/route.ts`. O `EvaluatedTopicsInput` não foi alterado.
+- **Etapa complementar (mesma data):**
+  - (1) Todo GET de `/api/admin/topics` passou a ser paginado dentro do próprio escopo, com os filtros `subject_id`, `discipline_id`, `direct` e `active` aplicados no banco antes do `.range()`. Isso fecha o caso `?discipline_id=` de Informática sem `direct=true`, com mais de 1.000 tópicos.
+  - (2) No Banco de Questões, uma falha no catálogo não aparece mais como filtro vazio. A prop `topicsLoadError` faz o filtro de Tópico mostrar "Tópicos indisponíveis" com mensagem e **Tentar novamente** (`router.refresh()`); o vazio legítimo continua igual.
+- **Testes:** `tests/topic-catalog-pagination.spec.ts` (65, incluindo o Banco real no Chromium). O carregador de `tests/optional-subject-classification.spec.ts` foi ajustado para usar o `topicCatalog` real, sem mudar asserções. Detalhes e arquivos: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Catálogo global de Tópicos paginado".
+- **Encerramento:** commit único `fix(topicos): pagina catalogo completo e trata falhas de carregamento` e push para `origin/main` (autorizados), sem deploy manual. O deploy automático da Vercel é disparado pelo push. Sem migration.
+- **Pendente:** homologação visual autenticada das telas afetadas, inclusive o estado de falha do filtro do Banco.
+
 ## 10/10/2026 — Status multisseleção (Banco e Revisar) + Selecionar todas na Revisão
 
 - **Filtro de Status** do Banco de Questões (`/questoes`) e de Revisar questões (`/questoes/revisar`) passou a aceitar vários status (OU), com a opção **Todos** = sem restrição. Novo `app/components/questions/StatusFilterDropdown.tsx` (padrão visual do filtro de Ano) e regras puras em `lib/questions/status-filter.ts`. Um status selecionado filtra exatamente como antes; URLs antigas com um `status` continuam válidas (inclusive `ready_to_publish`); vários status geram um `status` por valor na URL. No Banco, a seleção que exige questões não carregadas pelo servidor recarrega a página (antes a lista ficava vazia ao trocar de status após entrar por um link com status). Fila de publicação: ações de publicar a fila só quando ela é o único status selecionado.
