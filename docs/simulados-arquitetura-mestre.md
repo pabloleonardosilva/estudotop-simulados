@@ -166,6 +166,8 @@ data_liberacao_N     = data_inicio_aluno + (N - 1) * intervalo
 
 #### Regra de progressão
 
+> **Substituída (registro histórico).** A regra "OU" abaixo não corresponde ao código. Até 03/12/2026, o código (commit `f884104`) aplicava a regra cumulativa (data programada **E** conclusão do anterior). Desde a Sprint de 03/12/2026 (implementação local, publicação pendente), cada Jornada escolhe uma de três modalidades: **Por cronograma**, **Progressiva** (a regra cumulativa) ou **Progressiva com acesso integral**. Regra vigente: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modalidades de liberação dos Simulados da Jornada".
+
 - O Simulado 2 só é liberado após o Simulado 1 ser finalizado **OU** após a data de liberação do Simulado 3 chegar — o que vier primeiro.
 - Quando a data de liberação do próximo simulado chegar, o atual é desbloqueado mesmo sem o anterior ter sido concluído.
 - A regra se propaga: ao liberar o 2 por tempo, o 3 passa a depender da conclusão do 2.
@@ -495,6 +497,8 @@ PARA cada simulado com status = 'locked':
 ```
 
 **Regra em uma frase:** um simulado é liberado quando o anterior for concluído **OU** quando chegar a data de liberação do simulado seguinte — o que ocorrer primeiro.
+
+> **Substituída (registro histórico).** Ver a nota da seção "Regra de progressão" acima: a regra vigente depende da modalidade de liberação da Jornada (`jornadas.release_mode`).
 
 ### 6.3 Recálculo ao editar `started_at`
 

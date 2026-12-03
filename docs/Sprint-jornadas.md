@@ -237,7 +237,19 @@ Jornada expirada não permite iniciar, retomar nem responder simulados (bloqueio
 
 # 11. Regra de progressão entre simulados
 
-Regra oficial:
+> **Regra vigente (Sprint de 03/12/2026; implementação local, publicação pendente):** cada Jornada escolhe a **Modalidade de liberação dos Simulados** (`jornadas.release_mode`). O cronograma (seção 10) não muda; a modalidade decide apenas se um Simulado bloqueado, com data já atingida, ainda depende da conclusão do anterior. Em todas, o 1º Simulado é liberado na entrada.
+>
+> | Modalidade | Valor | Liberação automática |
+> |---|---|---|
+> | Liberação por cronograma | `schedule_only` | Data programada atingida. A conclusão dos anteriores não é exigida; o aluno faz os disponíveis na ordem que quiser. |
+> | Liberação progressiva | `schedule_and_previous` | Data programada atingida **E** Simulado anterior concluído. É a regra que vigorava antes da Sprint, preservada integralmente, com suas exceções. |
+> | Liberação progressiva com acesso integral | `schedule_and_previous_full_release` | Como a Progressiva até a data programada do **último Simulado da matrícula**; nessa data, todos os ainda bloqueados (inclusive o último) são liberados, sem exigir conclusão, acesso ou tentativa. |
+>
+> Jornadas existentes ficam em **Progressiva** (default do banco); novas Jornadas começam em **Progressiva com acesso integral** (opção inicial da interface e da API). Detalhes: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modalidades de liberação dos Simulados da Jornada".
+>
+> **Registro histórico substituído:** a regra "OU" abaixo era a especificação inicial e não corresponde ao código vigente antes desta Sprint (diagnóstico de 03/12/2026 sobre o commit `f884104`), que aplicava a regra cumulativa (data **E** anterior concluído), hoje a modalidade Progressiva.
+
+Regra oficial (histórica, substituída):
 
 > Um simulado é liberado quando o anterior for concluído **OU** quando chegar a data de liberação do simulado seguinte.
 
@@ -255,6 +267,8 @@ Essa regra evita que o aluno fique travado para sempre, mas ainda preserva a ló
 | `in_progress` | Em andamento      | O aluno iniciou e ainda não concluiu.                 |
 | `completed`   | Concluído         | O aluno finalizou.                                    |
 | `expired`     | Expirado          | A Jornada expirou antes da conclusão.                 |
+
+No banco existem apenas `locked`, `available`, `in_progress` e `completed` (constraint `sjs_status_check`). `locked_late` e `expired` são calculados pela API do aluno para exibição. Desde a Sprint de 03/12/2026, "Atrasado" só aparece quando a modalidade ainda exige a conclusão do anterior: nunca em Por cronograma e, em Progressiva com acesso integral, só antes da data do último Simulado.
 
 ---
 
@@ -604,7 +618,7 @@ O que faremos:
 * Revisar endpoint/job existente;
 * Garantir que ele respeite matrícula `active`;
 * Impedir liberação para matrícula `paused`, `cancelled` ou `expired`;
-* Aplicar regra de progressão (conclusão anterior OU data chegou);
+* Aplicar regra de progressão (conclusão anterior OU data chegou); *(planejamento histórico: a regra implementada é a da seção 11)*
 * Disparar email de liberação;
 * Garantir idempotência;
 * Preparar configuração de cron em produção.
@@ -957,3 +971,50 @@ A migration da Fase B foi executada pelo proprietario e verificada por leitura: 
 **Correcao:** `grid-cols-1` (`minmax(0, 1fr)`) no conteiner, mantendo `xl:grid-cols-[1fr_400px]`; no bloco da Coruja de cada card, o texto do seletor pode quebrar linha (altura minima de 48 px preservada) para nao truncar a quantidade herdada. Sem `overflow-x: hidden` e sem alterar componentes globais.
 
 **Validacao (componentes reais e CSS do build):** 390, 375, 768, 1280 e 1440 px sem transbordamento, sem controle cortado e sem seletor truncado; menus abrindo sem sobreposicao; Coruja por vinculo preservada; arrastar e soltar funcionando em 390 e 1440 px; em 768, 1280 e 1440 px o layout e identico ao anterior (posicoes comparadas elemento a elemento); aba Informacoes sem transbordamento nas cinco larguras. TypeScript, build, `git diff --check`, lint sem diagnostico novo e testes direcionados aprovados. Pendente: conferencia visual autenticada.
+
+## 03/12/2026 — Modalidades de liberação dos Simulados (migration aplicada em produção; commit e push em main autorizados; homologação em produção pendente)
+
+**Objetivo:** permitir que cada Jornada escolha como seus Simulados são liberados. As três modalidades e a regra oficial estão na seção 11; detalhes técnicos em `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modalidades de liberação dos Simulados da Jornada".
+
+**Padrões:** Jornadas existentes = Progressiva (default `schedule_and_previous` do banco, igual ao comportamento anterior). Novas Jornadas = Progressiva com acesso integral (opção inicial da interface e da API; o banco mantém o default de compatibilidade). A duplicação copia a modalidade da origem.
+
+**Interface:** três cards de seleção exclusiva no painel "Planejamento da Jornada" (criação e edição), com rádios nativos (teclado e leitores de tela) e o card inteiro clicável. Três colunas quando o painel tem pelo menos 672 px (container query); abaixo disso, empilhados. Medido com a barra lateral do admin: o painel tem 440 px (criação) e 592 px (edição) a 1440 px, então os cards empilham nessa largura e ficam em três colunas a partir de cerca de 1920 px.
+
+**Troca de modalidade com alunos:** o salvamento devolve uma prévia (409, nada gravado) com modalidade atual e nova, matrículas ativas afetadas, Simulados que se tornam elegíveis e e-mails possíveis. Só após "Confirmar alteração" a coluna é gravada. As liberações decorrentes acontecem na próxima execução do `release-job`; nada é recolhido, reprogramado, nem altera tentativas ou resultados.
+
+**Área do aluno:** "Atrasado" e "Conclua o anterior" só quando a modalidade exige o anterior; textos de orientação por modalidade; na modalidade com acesso integral, o aluno vê a data em que todos os restantes serão liberados.
+
+**Migration:** `supabase/migrations/20261203150000_add_jornada_release_mode.sql` (nova). **Aplicada em produção em 03/12/2026, às 19h28 de Brasília** (histórico do Supabase: `20261203222838_add_jornada_release_mode`). As 6 Jornadas ficaram em Liberação progressiva e os demais dados permaneceram intactos. O código desta Sprint continua local.
+
+**Pendências:** aplicar a migration antes da publicação do código; homologação visual autenticada; registrar separadamente as fragilidades da liberação manual (não corrigidas nesta Sprint).
+
+### 03/12/2026 — Ajuste final das instruções de liberação para o aluno (incluído no commit da Sprint)
+
+Só comunicação; nenhuma regra de liberação, cronograma, tentativa, resultado ou migration foi alterada.
+
+- **Nomes iguais no admin e no aluno:** Liberação por cronograma, Liberação progressiva e Liberação progressiva com acesso integral ("Progressão inteligente" deixou de existir).
+- **Textos aprovados aplicados** no quadro abaixo dos cards, na seção "Como funciona", na introdução da aba Dados, no resumo, nos cards bloqueados, no modal de atraso, no modal explicativo (etapa 4, conforme a modalidade das Jornadas ativas do aluno) e na descrição substituta da lista.
+- **Acesso integral conforme o estado real:** antes da data do último Simulado, progressão e data da liberação integral em destaque discreto; data atingida com Simulados ainda bloqueados (rotina pendente ou falha parcial), liberação prevista para a próxima rotina, sem exigir o anterior; tudo liberado, "Todos os Simulados da sua Jornada estão liberados. Você pode realizá-los na ordem que preferir, respeitando o prazo de acesso da sua matrícula."
+- **Datas passadas:** o card Atrasado mostra "Data programada" e a condição real; a recusa da API do Simulado usa dd/mm/aaaa e explica a condição quando a data já chegou (lógica, código 403 e permissões inalterados).
+- **Conteúdos personalizados preservados.** Ao trocar a modalidade, o administrador deve revisar manualmente boas-vindas, descrição, destaques e orientações (ex.: "PCMG - Missão Distintivo" descreve a regra progressiva).
+- **Notificações inalteradas** (um e-mail por Simulado liberado). Melhoria futura: comunicação consolidada quando vários Simulados são liberados juntos.
+- **Testes:** `tests/jornada-release-modes-student.spec.ts` (21) mais as suítes das modalidades, da interface admin, de acesso à Jornada e de criação: 97/97.
+- **`/meus-simulados` (último ajuste de consistência):** os Simulados de Jornada bloqueados seguem as mesmas regras de comunicação.
+  - Data futura: previsão, com a condição do anterior ou da liberação integral quando cabe.
+  - Data atingida: "Data programada" e a condição real (anterior, liberação integral ou próxima rotina).
+  - Eventos, Simulados liberados e o layout não mudaram.
+  - Função compartilhada: `lockedReleaseCondition` (`app/admin/jornadas/utils.ts`).
+
+### 03/12/2026 — Encerramento da Sprint
+
+- **Migration** aplicada em produção às 19h28 de Brasília (histórico do Supabase: `20261203222838_add_jornada_release_mode`; arquivo local `20261203150000_…`). O efeito é idêntico e a divergência de versão não compromete migrations futuras: o histórico remoto já não espelha a pasta local, e o SQL é idempotente. Detalhes em `docs/status-atual.md`.
+- **Erro de salvamento resolvido:** o "Jornada não encontrada" ao salvar no código local vinha da coluna ausente; o proprietário confirmou o salvamento após a migration.
+- **Modalidades gravadas:** "PCMG - Missão Distintivo" foi alterada pelo administrador para Liberação progressiva com acesso integral; as demais permanecem em Liberação progressiva.
+- **Testes:**
+  - `tests/jornada-release-modes.spec.ts` (42), `tests/jornada-release-modes-ui.spec.ts` (19) e `tests/jornada-release-modes-student.spec.ts` (30);
+  - suíte completa local no Git Bash: 1171 aprovados, 2 desativados e 1 falha esperada antes do commit (auditoria de `git status`).
+- **Publicação:** commit e push em `main` autorizados, com deploy automático da Vercel. A homologação em produção do código fica pendente até a conferência após o deploy.
+- **Pendências futuras:**
+  - revisão manual da mensagem de boas-vindas da "Missão Distintivo" (descreve só a regra progressiva);
+  - fragilidades da liberação manual;
+  - e-mail consolidado para liberações simultâneas.

@@ -35,6 +35,7 @@ import PremiumModal from "../../components/ui/PremiumModal";
 import { TopCoinValueInfo } from "@/app/components/gamification/TopCoinRewardModal";
 import { getTopCoinMaxValue } from "@/app/lib/gamification/topcoins";
 import { resolveOwlHelpLimit } from "@/app/simulados/utils";
+import { RELEASE_MODE_LABELS, releaseRequiresPrevious, resolveReleaseMode, type JornadaReleaseMode } from "@/app/admin/jornadas/utils";
 
 const SIMULADO_THUMBNAIL = "/images/mini_simulados/simulado-coruja-estudando.png";
 const SIMULADO_THUMBNAIL_FALLBACK = "/images/mini_simulados/simulado-mini1.png";
@@ -74,7 +75,107 @@ type Jornada = {
   available_simulados: number;
   progress_percent: number;
   late_simulado: Simulado | null;
+  release_mode?: JornadaReleaseMode;
+  final_release_at?: string | null;
+  reference_date?: string;
 };
+
+// "Hoje" do servidor (o mesmo dos status); o navegador só é usado se a API não o enviar.
+function journeyToday(jornada: Jornada) {
+  return jornada.reference_date || new Date().toISOString().slice(0, 10);
+}
+
+function hasLockedSimulados(simulados: Simulado[]) {
+  return simulados.some((item) => item.status === "locked" || item.status === "locked_late");
+}
+
+// Na modalidade com acesso integral: antes da data do último Simulado, data atingida com
+// Simulados ainda bloqueados (rotina ainda não executada ou falha parcial) ou tudo liberado.
+function integralReleasePhase(jornada: Jornada, simulados: Simulado[]): "before" | "pending" | "done" {
+  if (!hasLockedSimulados(simulados)) return "done";
+  if (jornada.final_release_at && jornada.final_release_at <= journeyToday(jornada)) return "pending";
+  return "before";
+}
+
+// Textos da área do aluno conforme a modalidade de liberação da Jornada e o estado real dos Simulados.
+function releaseModeGuidance(jornada: Jornada, simulados: Simulado[]) {
+  const mode = resolveReleaseMode(jornada.release_mode);
+  const title = RELEASE_MODE_LABELS[mode];
+  const isIntegral = mode === "schedule_and_previous_full_release";
+
+  if (jornada.status === "expired") {
+    const rule = mode === "schedule_only"
+      ? "Nesta Jornada, os simulados são liberados conforme o cronograma individual, sem precisar concluir os anteriores."
+      : isIntegral
+        ? "Nesta Jornada, os simulados seguem o cronograma e a conclusão do anterior até a data programada do último simulado, quando todos os restantes são liberados automaticamente."
+        : "Nesta Jornada, cada simulado é liberado quando chega a data programada e o simulado anterior está concluído.";
+    const expiredNote = `O prazo de acesso desta matrícula terminou em ${formatDate(jornada.expires_at)}. Não haverá novas liberações.`;
+    return { title, text: `${rule} ${expiredNote}`, bullet: rule, advice: expiredNote, integralDate: null as string | null, integralLabel: "" };
+  }
+
+  if (mode === "schedule_only") {
+    return {
+      title,
+      text: "Os simulados são liberados conforme o cronograma individual da sua Jornada. Você pode realizar os simulados disponíveis na ordem que preferir, sem precisar concluir os anteriores.",
+      bullet: "Os simulados são liberados conforme o cronograma individual da sua Jornada.",
+      advice: "Você pode realizar os simulados disponíveis na ordem que preferir, sem precisar concluir os anteriores.",
+      integralDate: null,
+      integralLabel: "",
+    };
+  }
+
+  if (isIntegral) {
+    const phase = integralReleasePhase(jornada, simulados);
+    const finalDate = jornada.final_release_at ? formatDate(jornada.final_release_at) : null;
+    if (phase === "done") {
+      return {
+        title,
+        text: "Todos os simulados da sua Jornada estão liberados. Você pode realizá-los na ordem que preferir, respeitando o prazo de acesso da sua matrícula.",
+        bullet: "Todos os simulados da sua Jornada estão liberados.",
+        advice: "Você pode realizá-los na ordem que preferir, respeitando o prazo de acesso da sua matrícula.",
+        integralDate: null,
+        integralLabel: "",
+      };
+    }
+    if (phase === "pending") {
+      return {
+        title,
+        text: `A data da liberação integral${finalDate ? ` (${finalDate})` : ""} já chegou. Os simulados ainda bloqueados serão liberados automaticamente na próxima rotina de processamento, sem precisar concluir os anteriores. Depois disso, você poderá realizá-los na ordem que preferir.`,
+        bullet: "A liberação integral já começou: não é mais necessário concluir o simulado anterior.",
+        advice: "Os simulados ainda bloqueados serão liberados automaticamente na próxima rotina de processamento.",
+        integralDate: finalDate,
+        integralLabel: "Liberação integral",
+      };
+    }
+    return {
+      title,
+      text: "Inicialmente, os simulados são liberados conforme o cronograma e a conclusão do simulado anterior. Na data programada do último simulado, todos os simulados restantes serão liberados automaticamente. A partir desse momento, você poderá realizá-los na ordem que preferir.",
+      bullet: "Inicialmente, cada simulado é liberado quando chega a data programada e o simulado anterior está concluído.",
+      advice: "Na data programada do último simulado, todos os restantes serão liberados automaticamente, e você poderá realizá-los na ordem que preferir.",
+      integralDate: finalDate,
+      integralLabel: "Liberação integral prevista",
+    };
+  }
+
+  return {
+    title,
+    text: "O primeiro simulado é disponibilizado no início da sua Jornada. Para a liberação dos próximos, duas condições devem ser atendidas: chegar a data programada e concluir o simulado anterior.",
+    bullet: "O primeiro simulado é disponibilizado no início da sua Jornada.",
+    advice: "Para liberar cada um dos próximos, duas condições devem ser atendidas: chegar a data programada e concluir o simulado anterior.",
+    integralDate: null,
+    integralLabel: "",
+  };
+}
+
+function lateSimuladoMessage(jornada: Jornada) {
+  const late = jornada.late_simulado;
+  if (!late) return undefined;
+  const base = `A data programada de ${late.title} (${formatDate(late.scheduled_release_at)}) já chegou. Para liberá-lo, conclua o simulado anterior.`;
+  if (resolveReleaseMode(jornada.release_mode) === "schedule_and_previous_full_release" && jornada.final_release_at) {
+    return `${base} Se preferir, aguarde ${formatDate(jornada.final_release_at)}: nessa data, todos os simulados restantes serão liberados automaticamente.`;
+  }
+  return base;
+}
 
 type Simulado = {
   id: string;
@@ -145,7 +246,7 @@ function buildJourneyIntro(jornada: Jornada) {
   const total = jornada.total_simulados || 0;
   const plural = total === 1 ? "simulado" : "simulados";
 
-  const opening = `Esta Jornada foi criada para auxiliar sua preparação para o concurso ${exam}. Ao longo desta trilha você terá acesso a ${total} ${plural}, liberados progressivamente durante ${days} ${days === 1 ? "dia" : "dias"}, permitindo acompanhar sua evolução de forma estruturada e contínua.`;
+  const opening = `Esta Jornada foi criada para auxiliar sua preparação para o concurso ${exam}. Ao longo desta trilha você terá acesso a ${total} ${plural}, liberados ${resolveReleaseMode(jornada.release_mode) === "schedule_only" ? "conforme o cronograma" : "progressivamente"} durante ${days} ${days === 1 ? "dia" : "dias"}, permitindo acompanhar sua evolução de forma estruturada e contínua.`;
   const objective = "O objetivo é testar gradativamente seu nível de conhecimento, identificar pontos de melhoria e ajudar você a corrigir o que ainda estiver sendo feito errado antes da prova.";
   const examNote = jornada.exam_date
     ? `A prova está prevista para ${formatDate(jornada.exam_date)}, e esta jornada foi organizada para acompanhar sua evolução até essa data.`
@@ -278,6 +379,11 @@ export default function JornadaAlunoClient({
       </main>
     );
   }
+
+  const guidance = releaseModeGuidance(jornada, simulados);
+  const today = journeyToday(jornada);
+  const releaseMode = resolveReleaseMode(jornada.release_mode);
+  const requiresPrevious = releaseRequiresPrevious(releaseMode, jornada.final_release_at ?? null, today);
 
   return (
     <main className="student-journey-detail-page student-light-canvas relative min-h-screen overflow-hidden px-4 py-8 text-slate-950 sm:px-8 lg:px-10">
@@ -534,7 +640,19 @@ export default function JornadaAlunoClient({
                   </div>
 
                   <div className={`student-detail-card-action flex items-center justify-start p-5 md:justify-center md:p-5 ${actionPanelClass(simulado.status)}`}>
-                    <CardAction simulado={simulado} jornadaExpired={jornada.status === "expired"} />
+                    <CardAction
+                      simulado={simulado}
+                      jornadaExpired={jornada.status === "expired"}
+                      fullReleaseAt={releaseMode === "schedule_and_previous_full_release" ? jornada.final_release_at ?? null : null}
+                      today={today}
+                      awaitsPrevious={
+                        requiresPrevious &&
+                        index > 0 &&
+                        simulados[index - 1]?.status !== "completed" &&
+                        // Na data da liberação integral, o anterior deixa de ser exigido.
+                        !(releaseMode === "schedule_and_previous_full_release" && jornada.final_release_at && simulado.scheduled_release_at >= jornada.final_release_at)
+                      }
+                    />
                   </div>
                 </div>
               </article>
@@ -545,8 +663,13 @@ export default function JornadaAlunoClient({
         <div className="student-detail-info mt-8 flex items-start gap-3 p-5 text-sm text-slate-600">
           <div className="student-detail-info-icon"><ShieldCheck size={18} /></div>
           <div>
-            <p className="font-bold text-slate-900">Progressão inteligente</p>
-            <p className="mt-1">A liberação dos simulados segue a ordem definida e as regras de progressão da Jornada.</p>
+            <p className="font-bold text-slate-900">{guidance.title}</p>
+            <p className="mt-1">{guidance.text}</p>
+            {guidance.integralDate && (
+              <p className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-3 py-1 text-xs font-bold text-orange-700" data-integral-release-date>
+                <CalendarCheck2 size={13} /> {guidance.integralLabel}: {guidance.integralDate}
+              </p>
+            )}
           </div>
         </div>
               </>
@@ -654,11 +777,7 @@ export default function JornadaAlunoClient({
         theme="light"
         tone="warning"
         title="Simulado aguardando progressão"
-        message={
-          jornada.late_simulado
-            ? `A data de liberação de ${jornada.late_simulado.title} já chegou, mas ele ainda depende da conclusão do simulado anterior.`
-            : undefined
-        }
+        message={lateSimuladoMessage(jornada)}
         onClose={() => setShowLateModal(false)}
       />
     </main>
@@ -672,6 +791,16 @@ function DadosJornadaPanel({ jornada, simulados }: { jornada: Jornada; simulados
   const nextLocked = simulados.find((item) => item.status === "locked" || item.status === "locked_late");
   const released = releasedCount(simulados);
   const intro = buildJourneyIntro(jornada);
+  const guidance = releaseModeGuidance(jornada, simulados);
+  const today = journeyToday(jornada);
+  // Data já atingida: a próxima liberação depende do anterior (Atrasado) ou da rotina automática.
+  const nextReleaseValue = !nextLocked
+    ? ""
+    : nextLocked.scheduled_release_at > today
+      ? formatDate(nextLocked.scheduled_release_at)
+      : nextLocked.status === "locked_late"
+        ? "Após concluir o anterior"
+        : "Na próxima rotina automática";
 
   const highlightVisuals: Record<string, { icon: ReactNode; tone: string; description: string }> = {
     simulados_ineditos: { icon: <Sparkles size={18} />, tone: "orange", description: "Questões exclusivas e alinhadas ao edital" },
@@ -748,7 +877,8 @@ function DadosJornadaPanel({ jornada, simulados }: { jornada: Jornada; simulados
             <DataSummaryRow icon={<CalendarDays size={16} />} label="Entrada na Jornada" value={formatDate(jornada.started_at)} tone="blue" />
             <DataSummaryRow icon={<CalendarDays size={16} />} label="Expiração da Jornada" value={formatDate(jornada.expires_at)} tone="slate" />
             <DataSummaryRow icon={<Layers size={16} />} label="Simulados liberados" value={`${released} de ${jornada.total_simulados}`} tone="emerald" strong />
-            {nextLocked && <DataSummaryRow icon={<Clock3 size={16} />} label="Próxima liberação" value={formatDate(nextLocked.scheduled_release_at)} tone="orange" strong />}
+            {nextLocked && <DataSummaryRow icon={<Clock3 size={16} />} label="Próxima liberação" value={nextReleaseValue} tone="orange" strong />}
+            {guidance.integralDate && <DataSummaryRow icon={<CalendarCheck2 size={16} />} label={guidance.integralLabel} value={guidance.integralDate} tone="amber" strong />}
           </div>
         </aside>
       </div>
@@ -761,8 +891,8 @@ function DadosJornadaPanel({ jornada, simulados }: { jornada: Jornada; simulados
           </div>
           <ul>
             <DataBullet>Esta Jornada possui <strong>{jornada.total_simulados}</strong> simulados planejados.</DataBullet>
-            <DataBullet>Os simulados seguem uma ordem de progressão e liberação individual.</DataBullet>
-            <DataBullet>Para avançar com mais consistência, conclua o simulado anterior antes de iniciar o próximo.</DataBullet>
+            <DataBullet>{guidance.bullet}</DataBullet>
+            <DataBullet>{guidance.advice}</DataBullet>
             <DataBullet>O cronograma abaixo é calculado especificamente para a sua matrícula.</DataBullet>
           </ul>
         </article>
@@ -939,7 +1069,19 @@ function Fact({ icon, label, tone }: { icon: ReactNode; label: string; tone: "or
   );
 }
 
-function CardAction({ simulado, jornadaExpired }: { simulado: Simulado; jornadaExpired: boolean }) {
+function CardAction({
+  simulado,
+  jornadaExpired,
+  fullReleaseAt = null,
+  today,
+  awaitsPrevious = false,
+}: {
+  simulado: Simulado;
+  jornadaExpired: boolean;
+  fullReleaseAt?: string | null;
+  today: string;
+  awaitsPrevious?: boolean;
+}) {
   if (simulado.status === "completed") {
     return (
       <div className="w-full">
@@ -998,13 +1140,23 @@ function CardAction({ simulado, jornadaExpired }: { simulado: Simulado; jornadaE
     );
   }
 
+  // Data futura: previsão. Data atingida: informa a condição que ainda mantém o bloqueio.
+  const dateReached = simulado.scheduled_release_at <= today;
+  const condition = !dateReached
+    ? awaitsPrevious
+      ? { text: "e após a conclusão do anterior", tone: "text-slate-500" }
+      : null
+    : simulado.status === "locked_late"
+      ? { text: fullReleaseAt ? `Conclua o anterior ou aguarde a liberação integral em ${formatDate(fullReleaseAt)}` : "Conclua o anterior para liberar", tone: "text-amber-700" }
+      : { text: "Liberação automática na próxima rotina de processamento", tone: "text-slate-600" };
+
   return (
     <div className="flex items-center gap-4 text-slate-500">
       <div className="student-detail-lock-icon"><LockKeyhole size={24} /></div>
       <div>
-        <p className="text-sm">Será liberado em</p>
+        <p className="text-sm">{dateReached ? "Data programada" : "Será liberado em"}</p>
         <p className="font-black text-orange-600">{formatDate(simulado.scheduled_release_at)}</p>
-        {simulado.status === "locked_late" && <p className="mt-1 text-xs font-bold text-amber-700">Conclua o anterior</p>}
+        {condition && <p className={`mt-1 text-xs font-bold ${condition.tone}`}>{condition.text}</p>}
       </div>
     </div>
   );

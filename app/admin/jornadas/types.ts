@@ -1,4 +1,5 @@
 import type { ContextSettingsForm } from "@/app/simulados/components/ContextSettingsFields";
+import type { JornadaReleaseMode } from "./utils";
 export type JornadaStatus = "draft" | "published" | "archived";
 export type JornadaScopeType = "general" | "contest";
 export type JornadaCategory = "saude" | "policial" | "tribunais" | "administrativo";
@@ -25,6 +26,7 @@ export type Jornada = ContextSettingsForm & {
   important_guidelines?: string | null;
   journey_highlights?: string[] | null;
   planned_simulados_count: number;
+  release_mode?: JornadaReleaseMode;
   duration_days: number | null;
   duration_months: number;
   exam_date: string | null;

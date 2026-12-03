@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { getStudentFromRequest } from "@/lib/server/supabaseStudentAuth";
 import { logSystemError } from "@/app/lib/server/auditLogger";
 import { systemImageUrl } from "@/lib/system-images";
+import { resolveReleaseMode } from "@/app/admin/jornadas/utils";
 
 type StudentJornadaSimuladoRow = {
   id: string;
@@ -54,7 +55,8 @@ export async function GET(request: Request) {
         card_image:card_image_id(storage_path),
         contest_name,
         exam_date,
-        effective_end_date
+        effective_end_date,
+        release_mode
       ),
       student_jornada_simulados(
         id,
@@ -118,6 +120,7 @@ export async function GET(request: Request) {
       planned_simulados_count: row.jornadas?.planned_simulados_count || total,
       exam_date: row.jornadas?.exam_date || null,
       effective_end_date: row.jornadas?.effective_end_date || null,
+      release_mode: resolveReleaseMode(row.jornadas?.release_mode),
       total_simulados: total,
       completed_simulados: completed,
       available_simulados: available,

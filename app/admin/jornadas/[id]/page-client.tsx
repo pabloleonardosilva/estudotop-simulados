@@ -45,6 +45,8 @@ import {
   formatDate,
   formatDateTime,
   jornadaDurationDays,
+  RELEASE_MODE_LABELS,
+  resolveReleaseMode,
   scopeLabel,
   statusLabel,
 } from "../utils";
@@ -328,7 +330,7 @@ export default function JornadaDetailClient({
     setAssignModal(true);
   }
 
-  const heroSubtitle = `${plannedCount || linkedCount || 0} simulados • ${studentJornadas.length} alunos • Liberação progressiva`;
+  const heroSubtitle = `${plannedCount || linkedCount || 0} simulados • ${studentJornadas.length} alunos • ${RELEASE_MODE_LABELS[resolveReleaseMode(jornada.release_mode)]}`;
 
   return (
     <div className="et-admin-dark-page">
@@ -926,7 +928,7 @@ function AsidePanel({ jornada, durationDays, studentJornadas }: { jornada: Jorna
           <ConfigLine label="Navegação" value={jornada.feedback_mode === "instant" ? "Fechada" : jornada.navigation_override === "closed" ? "Exceção: fechada" : jornada.navigation_override === "open" ? "Exceção: aberta" : "Original do Simulado"} />
           <ConfigLine label="Resultados" value={jornada.result_policy === "blocked" ? "Liberação administrativa" : "Após concluir"} />
           <ConfigLine label="Coruja padrão" value={jornada.owl_help_enabled ? jornada.owl_help_limit + " ajuda(s)" : "Desabilitada"} />
-          <ConfigLine label="Progressão" value="Sequencial" />
+          <ConfigLine label="Modalidade" value={RELEASE_MODE_LABELS[resolveReleaseMode(jornada.release_mode)]} />
           <ConfigLine label="Tipo" value={scopeLabel(jornada.scope_type, jornada.contest_name)} />
         </div>
       </div>

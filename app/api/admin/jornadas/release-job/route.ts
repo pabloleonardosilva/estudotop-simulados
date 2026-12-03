@@ -5,6 +5,7 @@ import { verifyCronSecret } from "@/app/lib/server/cronAuth";
 import { simuladoReleasedPlainText, simuladoReleasedTemplate } from "@/app/lib/email/jornadaEmailTemplates";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
 import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
+import { releaseRequiresPrevious, resolveReleaseMode } from "@/app/admin/jornadas/utils";
 
 type ScheduleRow = {
   id: string;
@@ -46,7 +47,7 @@ export async function GET(request: Request) {
           expires_at,
           status,
           students:student_id(id, name, email),
-          jornadas:jornada_id(id, title, planned_simulados_count)
+          jornadas:jornada_id(id, title, planned_simulados_count, release_mode)
         )
       `)
       .eq("status", "locked")
@@ -59,6 +60,22 @@ export async function GET(request: Request) {
     let emailsSent = 0;
     let errors = 0;
 
+    // Data programada do último Simulado de cada matrícula (modalidade com acesso integral).
+    const finalReleaseByEnrollment = new Map<string, string | null>();
+    async function getFinalReleaseAt(studentJornadaId: string) {
+      if (!finalReleaseByEnrollment.has(studentJornadaId)) {
+        const { data: last } = await supabase
+          .from("student_jornada_simulados")
+          .select("order_number, scheduled_release_at")
+          .eq("student_jornada_id", studentJornadaId)
+          .order("order_number", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        finalReleaseByEnrollment.set(studentJornadaId, last?.scheduled_release_at ? String(last.scheduled_release_at).slice(0, 10) : null);
+      }
+      return finalReleaseByEnrollment.get(studentJornadaId) ?? null;
+    }
+
     for (const candidate of candidates || []) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const sj = candidate.student_jornadas as any;
@@ -70,8 +87,12 @@ export async function GET(request: Request) {
       }
 
       let shouldRelease = false;
+      const releaseMode = resolveReleaseMode(sj.jornadas?.release_mode);
+      const finalReleaseAt = releaseMode === "schedule_and_previous_full_release"
+        ? await getFinalReleaseAt(candidate.student_jornada_id)
+        : null;
 
-      if (candidate.order_number === 1) {
+      if (candidate.order_number === 1 || !releaseRequiresPrevious(releaseMode, finalReleaseAt, today)) {
         shouldRelease = true;
       } else {
         const { data: prev } = await supabase

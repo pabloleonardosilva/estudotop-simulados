@@ -28,7 +28,8 @@ import {
 import PremiumLoadingOverlay from "../../../components/ui/PremiumLoadingOverlay";
 import PremiumModal from "../../../components/ui/PremiumModal";
 import { adminFetch } from "@/lib/supabase/adminFetch";
-import { JORNADA_CATEGORIES, jornadaCategoryLabel } from "../utils";
+import { JORNADA_CATEGORIES, NEW_JORNADA_RELEASE_MODE, jornadaCategoryLabel, type JornadaReleaseMode } from "../utils";
+import ReleaseModeCards from "../ReleaseModeCards";
 import ImageLibraryPicker, { loadSystemImages } from "@/app/admin/configuracoes/imagens-do-sistema/ImageLibraryPicker";
 import type { SystemImage } from "@/lib/system-images";
 
@@ -62,6 +63,7 @@ const defaultForm = {
   ...defaultContextSettings, result_policy: "released" as "released" | "blocked",
   duration_days: 90,
   planned_simulados_count: 10,
+  release_mode: NEW_JORNADA_RELEASE_MODE as JornadaReleaseMode,
   exam_date: "",
 };
 
@@ -136,6 +138,7 @@ export default function NovaJornadaClient() {
           feedback_mode: form.feedback_mode, navigation_override: form.navigation_override, owl_help_enabled: form.owl_help_enabled, owl_help_limit: form.owl_help_limit, result_policy: form.result_policy,
           duration_days: Number(form.duration_days),
           planned_simulados_count: Number(form.planned_simulados_count),
+          release_mode: form.release_mode,
           exam_date: form.exam_date || null,
         }),
       });
@@ -500,6 +503,7 @@ function JornadaFormCard({
             />
           </DarkField>
           </div>
+          <ReleaseModeCards value={form.release_mode} onChange={(mode) => update("release_mode", mode)} />
           </JornadaSettingsPanel>
         </div>
       </div>

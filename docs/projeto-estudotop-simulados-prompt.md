@@ -77,6 +77,8 @@ scheduled_release_at[N] = started_at + (N-1) * intervalo
 Após a data_efetiva: todos os simulados ficam liberados.
 
 ### Regra de progressão (job periódico)
+> **Substituída (registro histórico).** A regra "OU" abaixo e as fórmulas de cronograma acima foram substituídas: o cronograma segue `calcReleaseSchedule` (desde 01/10/2026), e a liberação segue a modalidade escolhida em cada Jornada (`jornadas.release_mode`, Sprint de 03/12/2026, publicação pendente). Regra vigente: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modalidades de liberação dos Simulados da Jornada".
+
 Um simulado `locked` é liberado quando:
 - O simulado anterior está `completed`, **OU**
 - A data de liberação do simulado seguinte já chegou

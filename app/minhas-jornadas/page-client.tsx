@@ -18,7 +18,14 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { supabase } from "@/app/lib/supabase/client";
-import { jornadaCategoryImage } from "@/app/admin/jornadas/utils";
+import { jornadaCategoryImage, type JornadaReleaseMode } from "@/app/admin/jornadas/utils";
+
+// Descrição exibida só quando o administrador não cadastrou uma descrição própria.
+const FALLBACK_DESCRIPTION: Record<JornadaReleaseMode, string> = {
+  schedule_only: "Jornada de simulados liberados conforme o cronograma individual de cada aluno.",
+  schedule_and_previous: "Jornada progressiva de simulados, com cronograma individual por aluno.",
+  schedule_and_previous_full_release: "Jornada progressiva de simulados, com acesso integral na data do último simulado.",
+};
 
 type Jornada = {
   id: string;
@@ -35,6 +42,7 @@ type Jornada = {
   duration_months: number;
   exam_date: string | null;
   effective_end_date: string | null;
+  release_mode?: JornadaReleaseMode;
   total_simulados: number;
   completed_simulados: number;
   available_simulados: number;
@@ -197,7 +205,7 @@ function JornadaCard({ jornada, index }: { jornada: Jornada; index: number }) {
         </div>
 
         <p className="mt-3 line-clamp-1 text-[13px] leading-5 text-slate-500">
-          {jornada.description || "Jornada progressiva de simulados, com cronograma individual por aluno."}
+          {jornada.description || FALLBACK_DESCRIPTION[jornada.release_mode ?? "schedule_and_previous"] || FALLBACK_DESCRIPTION.schedule_and_previous}
         </p>
 
         <div className="mt-3.5 grid grid-cols-2 gap-2.5">

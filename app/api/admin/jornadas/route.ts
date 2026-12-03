@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdmin } from "@/lib/server/authGuard";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
+import { NEW_JORNADA_RELEASE_MODE, isReleaseMode } from "@/app/admin/jornadas/utils";
 
 const JORNADA_CATEGORIES = ["saude", "policial", "tribunais", "administrativo"] as const;
 
@@ -139,6 +140,8 @@ export async function POST(request: Request) {
     if (body.result_policy !== undefined && body.result_policy !== "released" && body.result_policy !== "blocked") return NextResponse.json({ ok: false, message: "Politica de resultado invalida." }, { status: 400 });
     const maxAttempts = body.max_attempts === undefined ? 3 : body.max_attempts;
     if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 2147483647) return NextResponse.json({ ok: false, message: "Tentativas permitidas deve ser um inteiro maior ou igual a 1." }, { status: 400 });
+    const releaseMode = body.release_mode === undefined ? NEW_JORNADA_RELEASE_MODE : body.release_mode;
+    if (!isReleaseMode(releaseMode)) return NextResponse.json({ ok: false, message: "Modalidade de liberação dos Simulados inválida." }, { status: 400 });
     const title = String(body.title || "").trim();
     const description = String(body.description || "").trim() || null;
     const durationDays = Number(body.duration_days ?? (Number(body.duration_months) * 30));
@@ -211,6 +214,7 @@ export async function POST(request: Request) {
         max_attempts: maxAttempts,
         ...contextualSettings,
         result_policy: body.result_policy ?? "released",
+        release_mode: releaseMode,
         description,
         status: "draft",
         scope_type: scope.scope_type,

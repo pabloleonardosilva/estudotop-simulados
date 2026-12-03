@@ -3,6 +3,28 @@
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Sparkles, X } from "lucide-react";
+import { supabase } from "@/app/lib/supabase/client";
+import { RELEASE_MODE_LABELS, resolveReleaseMode, type JornadaReleaseMode } from "@/app/admin/jornadas/utils";
+
+const RELEASE_STEP_INDEX = 3;
+const RELEASE_NOTICE = "A cada liberação, você recebe um aviso.";
+
+const RELEASE_STEP_DESCRIPTIONS: Record<JornadaReleaseMode, string> = {
+  schedule_only: `Os simulados são liberados conforme o cronograma individual da sua Jornada. Você pode realizar os disponíveis na ordem que preferir, sem precisar concluir os anteriores. ${RELEASE_NOTICE}`,
+  schedule_and_previous: `O primeiro simulado é disponibilizado no início da sua Jornada. Para liberar os próximos, duas condições devem ser atendidas: chegar a data programada e concluir o simulado anterior. ${RELEASE_NOTICE}`,
+  schedule_and_previous_full_release: `Inicialmente, os simulados são liberados conforme o cronograma e a conclusão do anterior. Na data programada do último simulado, todos os restantes são liberados automaticamente, e você pode realizá-los na ordem que preferir. ${RELEASE_NOTICE}`,
+};
+
+// Etapa de liberação conforme a modalidade das Jornadas ativas do aluno. Sem Jornada ativa
+// (ou se a consulta falhar), mantém o texto geral.
+function releaseStep(modes: JornadaReleaseMode[] | null) {
+  if (!modes?.length) return null;
+  if (modes.length === 1) return { title: RELEASE_MODE_LABELS[modes[0]], description: RELEASE_STEP_DESCRIPTIONS[modes[0]] };
+  return {
+    title: "Os simulados são liberados conforme a regra de cada Jornada",
+    description: `Suas Jornadas usam modalidades de liberação diferentes. Na página de cada Jornada, a seção "Como funciona" explica a regra que vale para ela. ${RELEASE_NOTICE}`,
+  };
+}
 
 const STEPS = [
   {
@@ -47,7 +69,9 @@ export default function StudentJourneyExplainerModal({ open, onClose }: { open: 
   const [step, setStep] = useState(0);
   const [transitionPhase, setTransitionPhase] = useState<"idle" | "out" | "in">("idle");
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeStep = STEPS[step];
+  const [releaseModes, setReleaseModes] = useState<JornadaReleaseMode[] | null>(null);
+  const modeStep = releaseStep(releaseModes);
+  const activeStep = step === RELEASE_STEP_INDEX && modeStep ? { ...STEPS[step], ...modeStep } : STEPS[step];
   const isFirstStep = step === 0;
   const isLastStep = step === STEPS.length - 1;
 
@@ -86,6 +110,23 @@ export default function StudentJourneyExplainerModal({ open, onClose }: { open: 
   useEffect(() => {
     return () => clearTransitionTimer();
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    (async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session || cancelled) return;
+      const res = await fetch("/api/student/jornadas", { headers: { Authorization: `Bearer ${session.access_token}` } });
+      const json = await res.json().catch(() => ({}));
+      if (cancelled || !res.ok || !json.ok) return;
+      const active = ((json.jornadas || []) as Array<{ status: string; release_mode?: string }>).filter((item) => item.status === "active");
+      setReleaseModes(Array.from(new Set(active.map((item) => resolveReleaseMode(item.release_mode)))));
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
 

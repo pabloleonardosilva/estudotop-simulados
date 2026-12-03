@@ -22,6 +22,7 @@ import {
 import { supabase } from "@/app/lib/supabase/client";
 import { TopCoinValueInfo } from "@/app/components/gamification/TopCoinRewardModal";
 import { getTopCoinMaxValue } from "@/app/lib/gamification/topcoins";
+import type { LockedReleaseCondition } from "@/app/admin/jornadas/utils";
 
 type StudentSimulado = {
   id: string;
@@ -43,6 +44,8 @@ type StudentSimulado = {
   disqualified_count: number;
   locked: boolean;
   release_date: string | null;
+  release_condition?: LockedReleaseCondition | null;
+  full_release_at?: string | null;
   jornada_id: string | null;
   jornada_title: string | null;
   event_id: string | null;
@@ -68,6 +71,31 @@ function formatReleaseDate(date: string | null) {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return null;
   return new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(parsed);
+}
+
+// Simulado de Jornada bloqueado: previsão (data futura) ou a condição que ainda o mantém
+// bloqueado (data atingida), com as mesmas regras de comunicação da página da Jornada.
+function lockedReleaseText(simulado: StudentSimulado): { label: string; detail: string | null; warning: boolean } {
+  const fullDate = formatReleaseDate(simulado.full_release_at ?? null);
+  switch (simulado.release_condition) {
+    case "scheduled":
+      return { label: "Será liberado em", detail: null, warning: false };
+    case "scheduled_after_previous":
+      return { label: "Será liberado em", detail: "e após a conclusão do anterior", warning: false };
+    case "scheduled_full_release":
+      return { label: "Será liberado em", detail: "Data da liberação integral", warning: false };
+    case "awaiting_previous":
+      return { label: "Data programada", detail: "Conclua o anterior para liberar", warning: true };
+    case "awaiting_previous_or_full_release":
+      return { label: "Data programada", detail: fullDate ? `Conclua o anterior ou aguarde a liberação integral em ${fullDate}` : "Conclua o anterior para liberar", warning: true };
+    case "awaiting_routine":
+      return { label: "Data programada", detail: "Liberação automática na próxima rotina de processamento", warning: false };
+    default: {
+      const scheduled = simulado.release_date?.slice(0, 10);
+      const reached = Boolean(scheduled && scheduled <= new Date().toISOString().slice(0, 10));
+      return { label: reached ? "Data programada" : "Será liberado em", detail: null, warning: false };
+    }
+  }
 }
 
 function displayReleaseDate(simulado: StudentSimulado) {
@@ -305,6 +333,7 @@ export default function MeusSimuladosClient() {
           {orderedSimulados.map((simulado) => {
             const info = statusInfo(simulado.student_status);
             const releaseDateLabel = displayReleaseDate(simulado);
+            const lockedText = simulado.locked ? lockedReleaseText(simulado) : null;
             const thumbnail = thumbnailFor(simulado);
             const tone = toneClasses(simulado);
 
@@ -371,8 +400,11 @@ export default function MeusSimuladosClient() {
                   <div className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-sm ${tone.date}`}>
                     <CalendarDays size={21} className={`shrink-0 ${tone.dateIcon}`} />
                     <div>
-                      <p className="font-semibold text-slate-700">{simulado.locked ? "Será liberado em" : "Liberado em"}</p>
+                      <p className="font-semibold text-slate-700">{lockedText ? lockedText.label : "Liberado em"}</p>
                       <p className={`font-black ${tone.dateText}`}>{releaseDateLabel || "Data a definir"}</p>
+                      {lockedText?.detail && (
+                        <p className={`mt-0.5 text-xs font-bold ${lockedText.warning ? "text-amber-700" : "text-slate-600"}`} data-release-condition>{lockedText.detail}</p>
+                      )}
                     </div>
                   </div>
 

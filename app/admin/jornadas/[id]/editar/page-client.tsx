@@ -38,13 +38,22 @@ import PremiumInput from "../../../../components/ui/PremiumInput";
 import PremiumLoadingOverlay from "../../../../components/ui/PremiumLoadingOverlay";
 import PremiumModal from "../../../../components/ui/PremiumModal";
 import type { AvailableSimulado, Jornada, JornadaCategory, JornadaSimulado } from "../../types";
-import { JORNADA_CATEGORIES } from "../../utils";
+import { JORNADA_CATEGORIES, RELEASE_MODE_LABELS, resolveReleaseMode, type JornadaReleaseMode } from "../../utils";
+import ReleaseModeCards from "../../ReleaseModeCards";
 import { adminFetch } from "@/lib/supabase/adminFetch";
 import ImageLibraryPicker, { loadSystemImages } from "@/app/admin/configuracoes/imagens-do-sistema/ImageLibraryPicker";
 import type { SystemImage } from "@/lib/system-images";
 
 type Feedback = { tone: "success" | "error" | "warning"; title: string; message: string } | null;
 type Tab = "info" | "simulados";
+type ReleaseModeChange = {
+  from: JornadaReleaseMode;
+  to: JornadaReleaseMode;
+  enrollments: number;
+  active_enrollments: number;
+  newly_eligible_simulados: number;
+  notifications: number;
+};
 
 const HIGHLIGHTS = [
   { value: "simulados_ineditos", label: "Simulados inéditos" },
@@ -92,8 +101,10 @@ export default function EditarJornadaClient({
     feedback_mode: jornada.feedback_mode, navigation_override: jornada.navigation_override, owl_help_enabled: jornada.owl_help_enabled, owl_help_limit: jornada.owl_help_limit, result_policy: jornada.result_policy,
     duration_days: jornada.duration_days || jornada.duration_months * 30,
     planned_simulados_count: jornada.planned_simulados_count || Math.max(1, initialSimulados.length),
+    release_mode: resolveReleaseMode(jornada.release_mode),
     exam_date: jornada.exam_date || "",
   });
+  const [releaseModeChange, setReleaseModeChange] = useState<ReleaseModeChange | null>(null);
   const [cardImages, setCardImages] = useState<SystemImage[]>([]);
   useEffect(() => { void loadSystemImages("journey_card").then(setCardImages); }, []);
 
@@ -113,7 +124,7 @@ export default function EditarJornadaClient({
     );
   }, [allSimulados, simuladoSearch]), (item) => item.title);
 
-  async function saveInfo() {
+  async function saveInfo(confirmReleaseModeChange = false) {
     if (!form.title.trim()) {
       setFeedback({ tone: "error", title: "Nome obrigatório", message: "Informe o nome da jornada." });
       return;
@@ -162,11 +173,18 @@ export default function EditarJornadaClient({
           feedback_mode: form.feedback_mode, navigation_override: form.navigation_override, owl_help_enabled: form.owl_help_enabled, owl_help_limit: form.owl_help_limit, result_policy: form.result_policy,
           duration_days: Number(form.duration_days),
           planned_simulados_count: Number(form.planned_simulados_count),
+          release_mode: form.release_mode,
+          ...(confirmReleaseModeChange ? { confirm_release_mode_change: true } : {}),
           exam_date: form.exam_date || null,
         }),
       });
       const result = await res.json();
+      if (result.requires_confirmation && result.release_mode_change) {
+        setReleaseModeChange(result.release_mode_change as ReleaseModeChange);
+        return;
+      }
       if (!result.ok) throw new Error(result.message);
+      setReleaseModeChange(null);
       router.push(`/admin/jornadas/${jornada.id}`);
       router.refresh();
     } catch (err) {
@@ -281,6 +299,42 @@ export default function EditarJornadaClient({
         message={feedback?.message}
         onClose={() => setFeedback(null)}
       />
+
+      <PremiumModal
+        open={Boolean(releaseModeChange)}
+        tone="warning"
+        title="Confirmar nova modalidade de liberação"
+        onClose={() => setReleaseModeChange(null)}
+        actions={
+          <>
+            <PremiumButton variant="dark" onClick={() => setReleaseModeChange(null)} disabled={saving}>
+              Cancelar
+            </PremiumButton>
+            <PremiumButton variant="dark-primary" icon={<CheckCircle2 size={18} />} onClick={() => saveInfo(true)} disabled={saving}>
+              Confirmar alteração
+            </PremiumButton>
+          </>
+        }
+      >
+        {releaseModeChange && (
+          <div className="space-y-3 text-left text-sm leading-6 text-slate-300" data-release-mode-confirmation>
+            <dl className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-2.5"><dt className="text-xs text-slate-400">Modalidade atual</dt><dd className="font-bold text-white">{RELEASE_MODE_LABELS[releaseModeChange.from]}</dd></div>
+              <div className="rounded-xl border border-orange-400/30 bg-orange-500/[0.07] p-2.5"><dt className="text-xs text-slate-400">Nova modalidade</dt><dd className="font-bold text-orange-200">{RELEASE_MODE_LABELS[releaseModeChange.to]}</dd></div>
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-2.5"><dt className="text-xs text-slate-400">Matrículas ativas afetadas</dt><dd className="font-bold text-white">{releaseModeChange.active_enrollments}</dd></div>
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-2.5"><dt className="text-xs text-slate-400">Simulados que se tornam elegíveis</dt><dd className="font-bold text-white">{releaseModeChange.newly_eligible_simulados}</dd></div>
+            </dl>
+            <p>
+              {releaseModeChange.notifications > 0
+                ? `Até ${releaseModeChange.notifications} e-mail(s) "Novo simulado liberado" poderão ser enviados.`
+                : "Nenhum novo e-mail de liberação é esperado com esta mudança."}
+            </p>
+            <p className="text-xs leading-5 text-slate-400">
+              As liberações ocorrem na próxima rotina automática diária (04h, horário de Brasília), só para matrículas ativas e válidas. Nada já liberado volta a ser bloqueado; tentativas, resultados e datas programadas não mudam.
+            </p>
+          </div>
+        )}
+      </PremiumModal>
 
       <PageHeader
         variant="jornada"
@@ -525,6 +579,7 @@ export default function EditarJornadaClient({
                   onChange={(e: any) => setForm((p) => ({ ...p, exam_date: e.target.value }))}
                 />
                 </div>
+                <ReleaseModeCards value={form.release_mode} onChange={(mode) => setForm((p) => ({ ...p, release_mode: mode }))} />
 
               {form.exam_date && (
                 <div className="mt-5 rounded-2xl border border-orange-400/25 bg-orange-500/[0.08] p-4 text-sm text-orange-200">
@@ -553,7 +608,7 @@ export default function EditarJornadaClient({
                   {jornada.status === "published" ? "Publicada" : jornada.status === "archived" ? "Arquivada" : "Rascunho"}
                 </strong>
               </p>
-              <PremiumButton full variant="dark-primary" icon={<CheckCircle2 size={18} />} onClick={saveInfo} disabled={saving}>
+              <PremiumButton full variant="dark-primary" icon={<CheckCircle2 size={18} />} onClick={() => saveInfo()} disabled={saving}>
                 Salvar informações
               </PremiumButton>
             </PremiumCard>

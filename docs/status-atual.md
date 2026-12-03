@@ -1,5 +1,109 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 03/12/2026 - Modalidades de liberação dos Simulados da Jornada (migration APLICADA em produção às 19h28 de Brasília; commit e push em main autorizados; homologação em produção pendente)
+
+- **Base:** `main` em `f884104` (local = `origin/main` = produção). O diagnóstico anterior foi revalidado nesse commit.
+- **Entrega:** configuração por Jornada `jornadas.release_mode` com três modalidades:
+  - **Por cronograma** (`schedule_only`): libera na data programada, sem exigir a conclusão do anterior.
+  - **Progressiva** (`schedule_and_previous`): data programada **e** anterior concluído. É a regra anterior, preservada sem alteração e com as exceções existentes.
+  - **Progressiva com acesso integral** (`schedule_and_previous_full_release`): progressiva até a data programada do último Simulado da matrícula individual; nessa data, o `release-job` libera todos os ainda bloqueados, sem exigir acesso do aluno nem tentativa.
+- **Padrões:** Jornadas existentes ficam em Progressiva (default do banco). Novas Jornadas começam em Progressiva com acesso integral (interface e API). A duplicação copia a modalidade da origem.
+- **Troca de modalidade com alunos matriculados:** o salvamento devolve uma prévia com dados reais (modalidade atual e nova, matrículas ativas, Simulados que se tornam elegíveis, e-mails possíveis), sem gravar nada. A coluna só é gravada após "Confirmar alteração". As liberações decorrentes acontecem na próxima execução do `release-job`. Nada é recolhido, e tentativas, resultados e datas programadas não mudam.
+- **Migration:** `supabase/migrations/20261203150000_add_jornada_release_mode.sql` (nova; **aplicada em produção em 03/12/2026**, ver "Aplicação controlada da migration" abaixo). Coluna `not null default 'schedule_and_previous'` e constraint `jornadas_release_mode_check` com os três valores. Não escreve em cronogramas, tentativas ou resultados.
+- **Arquivos de código:** `app/admin/jornadas/utils.ts`, `types.ts`, `ReleaseModeCards.tsx` (novo), `nova/page-client.tsx`, `[id]/editar/page.tsx` e `page-client.tsx`, `[id]/page.tsx` e `page-client.tsx`; APIs `app/api/admin/jornadas/route.ts`, `[id]/route.ts`, `duplicate/route.ts`, `release-job/route.ts` e `app/api/student/jornadas/[id]/route.ts`; área do aluno `app/minhas-jornadas/[id]/page-client.tsx`.
+- **Testes:** `tests/jornada-release-modes.spec.ts` e `tests/jornada-release-modes-ui.spec.ts` (novos). Os carregadores de `tests/jornada-admin-create.spec.ts` e `tests/student-journey-access.spec.ts` foram ajustados para resolver `utils.ts`, sem mudar asserções.
+- **Documentação:** este arquivo; `docs/INDICE_FUNCOES_SISTEMA.md` (seção nova no topo; a regra mista passa a ser identificada como Progressiva); `docs/Sprint-jornadas.md` (seção 11 com as modalidades, nota na seção 12 e registro da Sprint). A regra "OU" foi marcada como substituída, preservando o registro histórico, em `docs/simulados-arquitetura-mestre.md`, `docs/projeto-estudotop-simulados-prompt.md` e `docs/sprint-b-jornadas-admin.md`.
+- **Validação concluída:**
+  - Testes das modalidades: 42/42 (inclui a equivalência com o `release-job` e a API do aluno de `f884104`).
+  - Interface: 19/19 (telas reais de criação e edição de 1920 a 375 px, teclado, contraste AA, persistência e modal de confirmação).
+  - Migration num PostgreSQL isolado (PGlite): 11/11.
+  - Suíte local completa (1144 testes): 1140 aprovados, 2 desativados (colagem real no PowerPoint) e 2 falhas não atribuíveis a esta Sprint:
+    - a auditoria de `git status` em `question-presentation-mode.spec.ts:1664`, que lista só os arquivos pendentes desta Sprint e passa com a árvore limpa;
+    - `event-representative-attempt.spec.ts:141`, que chama `grep` e falhou porque a suíte rodou no PowerShell sem `grep` no PATH; reexecutado no Git Bash, passou 11/11.
+  - TypeScript, build de produção (após o último ajuste) e `git diff --check` aprovados.
+  - ESLint: 28 erros nos arquivos alterados, os mesmos 28 do `HEAD` (comparação arquivo a arquivo); 0 nos arquivos novos.
+- **Publicação (não autorizada nesta etapa):** aplicar a migration **antes** de publicar o código, que lê a coluna. O código anterior continua funcionando com a coluna aplicada.
+- **Pendências separadas (fora do escopo, não corrigidas):** a liberação manual ("Liberar agora") não verifica se a matrícula está ativa ou vencida, e a atualização não condiciona `status = locked` (`app/api/admin/student-jornadas/[studentJornadaId]/simulados/[studentJornadaSimuladoId]/route.ts`, linhas 255-264).
+- **Pendente:** homologação visual autenticada; aplicação da migration e publicação, mediante autorização do proprietário.
+- **Conferência pré-publicação:** feita em modo somente leitura. As inconsistências de comunicação encontradas foram corrigidas no ajuste final abaixo, com autorização do proprietário. Ficaram registradas, sem alteração:
+  - Na liberação integral, sai um e-mail por Simulado liberado. No primeiro e-mail da execução, a tabela do cronograma ainda mostra como "Aguardando liberação" os demais Simulados, liberados segundos depois.
+  - Falha de envio não é reenviada automaticamente; o reenvio manual existe.
+  - Não há teste dedicado para falha parcial do envio.
+  - Melhoria futura: comunicação consolidada quando vários Simulados são liberados juntos.
+- **Ajuste final das instruções para o aluno (03/12/2026; só textos; nenhuma regra, cronograma, tentativa, resultado ou migration alterados):**
+  - Nomes padronizados no admin e no aluno: Liberação por cronograma, Liberação progressiva e Liberação progressiva com acesso integral.
+  - Textos aprovados por modalidade aplicados em:
+    - quadro abaixo dos cards, "Como funciona", introdução e resumo da aba Dados;
+    - cards bloqueados, modal de atraso e etapa 4 do modal explicativo (`StudentJourneyExplainerModal`);
+    - descrição substituta da lista de Jornadas.
+  - No acesso integral, o texto segue o estado real dos Simulados:
+    - antes da data: progressão, com a data da liberação integral em destaque;
+    - data atingida com Simulados ainda bloqueados: próxima rotina, sem exigir o anterior;
+    - tudo liberado: "Todos os Simulados da sua Jornada estão liberados…".
+  - Datas passadas corrigidas no card Atrasado e na recusa da API do Simulado: formato dd/mm/aaaa e a condição real. A lógica, o código 403 e as permissões não mudaram.
+  - Arquivos:
+    - `app/admin/jornadas/utils.ts` (rótulos) e `app/admin/jornadas/[id]/page-client.tsx` (linha "Modalidade");
+    - `app/minhas-jornadas/[id]/page-client.tsx` e `app/minhas-jornadas/page-client.tsx`;
+    - `app/components/StudentJourneyExplainerModal.tsx`;
+    - `app/api/student/jornadas/[id]/route.ts` (`reference_date`) e `app/api/student/jornadas/route.ts` (`release_mode` na lista, que passa a depender da coluna);
+    - `app/api/student/simulados/[id]/route.ts` (somente a mensagem).
+  - Testes:
+    - `tests/jornada-release-modes-student.spec.ts` (novo, 21);
+    - rótulos atualizados em `tests/jornada-release-modes.spec.ts` e `tests/jornada-release-modes-ui.spec.ts`, mais o campo novo `reference_date`, sem mudar as verificações.
+  - Validação:
+    - suítes pertinentes 97/97 (21 novos, 42 de regras, 19 da interface admin, 13 de acesso à Jornada e 2 de criação);
+    - TypeScript e build após o último ajuste aprovados;
+    - ESLint igual ao `HEAD` (32 = 32 nos arquivos alterados, 0 nos novos);
+    - `git diff --check` aprovado.
+  - Conteúdos personalizados preservados. Ao trocar a modalidade, o administrador deve revisar manualmente boas-vindas, descrição, destaques e orientações. Exemplo: a mensagem da Jornada "PCMG - Missão Distintivo" descreve a regra progressiva e não foi alterada.
+  - `/meus-simulados` corrigida no último ajuste de consistência (autorizado):
+    - `lockedReleaseCondition` em `app/admin/jornadas/utils.ts`;
+    - `release_condition` e `full_release_at` em `GET /api/student/simulados`, lidos só de Simulados de Jornada bloqueados;
+    - texto na caixa de data de `app/meus-simulados/page-client.tsx`.
+    - Eventos e Simulados liberados não mudaram. Os demais campos da API são idênticos aos do `HEAD`.
+    - Testes: 9 novos em `tests/jornada-release-modes-student.spec.ts` (agora 30).
+    - Validação: suíte completa de regressão no Git Bash (local, 1174 testes) com 1171 aprovados, 2 desativados (colagem real no PowerPoint) e 1 falha, a auditoria de `git status` de `question-presentation-mode.spec.ts:1664`, que lista só os arquivos pendentes desta Sprint e passa depois do commit. `event-representative-attempt` passou no Git Bash. TypeScript e build depois do último ajuste de código aprovados; ESLint igual ao `HEAD` (37 = 37 nos arquivos alterados, 0 nos novos); `git diff --check` aprovado.
+  - O código continua **local e não publicado**: sem commit, push ou deploy. A migration foi aplicada depois, como descrito abaixo.
+- **Aplicação controlada da migration (03/12/2026, 22h28 UTC / 19h28 em Brasília; autorizada pelo proprietário):**
+  - **Antes:**
+    - políticas de Migrations, Deploy e Backup/Restore consultadas;
+    - projeto `estudotop-simulados` (`uphqihoqzwqjzmsimaug`), status `ACTIVE_HEALTHY`, PostgreSQL 17.6;
+    - backup: não verificável pelas ferramentas do agente, **confirmado pelo proprietário** antes da aplicação;
+    - SQL revalidado: SHA-256 `21fb14a2…e989`, sem DROP, DELETE, UPDATE, TRUNCATE ou INSERT;
+    - coluna e constraint inexistentes;
+    - código publicado (`f884104`) não referencia a coluna.
+  - **Estado registrado antes e depois (iguais):**
+    - 6 Jornadas e 79 matrículas, das quais 54 ativas e válidas;
+    - 233 itens de cronograma: 112 bloqueados, 60 disponíveis e 61 concluídos;
+    - 264 tentativas e 230 resultados;
+    - hash do cronograma `3774f6b2…6244` e hash das Jornadas `16fc0d80…be8a`;
+    - maior `updated_at` das Jornadas: 15/10/2026, inalterado.
+  - **Aplicação:** somente esta migration, via `apply_migration` do Supabase, com o conteúdo exato do arquivo. Registrada no histórico como `20261203222838_add_jornada_release_mode`. Nenhuma outra migration foi executada.
+  - **Depois:**
+    - coluna `text not null default 'schedule_and_previous'`, constraint `jornadas_release_mode_check` com os três valores e comentário presentes;
+    - as 6 Jornadas em `schedule_and_previous` (Liberação progressiva); nenhuma modalidade foi alterada manualmente;
+    - site publicado: `/login` responde 200; `release-job` e `/api/student/jornadas` sem credencial respondem 401.
+  - **"Jornada não encontrada":** no código local desta Sprint, o salvamento da edição de Jornada (`PATCH /api/admin/jornadas/[id]`) lê `release_mode`. Sem a coluna, a consulta falhava e a rota respondia 404 com essa mensagem. Portanto, num teste do código local contra o banco de produção, a ausência da coluna explica o erro, que deve desaparecer agora. O código publicado (`f884104`) não lê a coluna, então um erro visto no site publicado teria outra causa.
+  - **Rollback, se necessário (nunca automático):** o código publicado funciona com a coluna. Remover a coluna só depois de reverter qualquer código que a leia.
+  - **Pendente naquele momento:** homologação manual do proprietário; commit, push e deploy do código, mediante autorização.
+- **Encerramento da Sprint (03/12/2026):**
+  - **Homologação manual:** o proprietário confirmou que o salvamento da Jornada voltou a funcionar após a migration, resolvendo o erro "Jornada não encontrada" do código local.
+  - **Commit e push:** em `main`, autorizados pelo proprietário. A publicação ocorre pelo deploy automático da Vercel. A homologação em produção do código desta Sprint fica pendente até a conferência após o deploy.
+  - **Modalidades gravadas (leitura em 03/12/2026, após a homologação):**
+    - "PCMG - Missão Distintivo": `schedule_and_previous_full_release` (Liberação progressiva com acesso integral), alterada pelo administrador às 22h29 UTC, com auditoria `release_mode_from`/`release_mode_to`. Ela tem 54 matrículas ativas e a última data programada é 23/02/2027, então nenhuma liberação integral é imediata.
+    - As outras 5 Jornadas continuam em `schedule_and_previous`, sem alteração (`updated_at` antigos).
+    - Matrículas, cronogramas, tentativas e resultados com as mesmas contagens.
+  - **Versão da migration:** o arquivo local é `20261203150000_add_jornada_release_mode.sql`; o histórico do Supabase registrou `20261203222838_add_jornada_release_mode`, porque `apply_migration` usa o horário da aplicação. O efeito no banco é idêntico. Não compromete migrations futuras:
+    - o histórico já divergia antes: 19 registros remotos contra 60 arquivos locais, já que o projeto aplica migrations pontualmente, sem `supabase db push`;
+    - novas migrations terão horários posteriores;
+    - o SQL é idempotente (`if not exists` e constraint condicionada), então uma reaplicação acidental não altera nada.
+    - Se o projeto passar a usar `supabase db push`, será preciso reconciliar o histórico inteiro (`supabase migration repair`), o que não é específico desta migration. Nada foi renomeado, editado, reaplicado ou reconciliado.
+  - **Pendências futuras (fora do escopo):**
+    - a mensagem de boas-vindas da "PCMG - Missão Distintivo" descreve só a regra progressiva e não menciona a liberação integral; revisão manual do administrador;
+    - fragilidades da liberação manual ("Liberar agora" sem checar matrícula ativa ou vencida e sem condicionar `status = locked`);
+    - e-mail consolidado para liberações simultâneas;
+    - homologação em produção após o deploy.
+
 ## 03/12/2026 - Encerramento da Sprint Modo Print (commit e push em main)
 
 - **Homologação:** o proprietário homologou a captura, o botão único "Captura para slide" e a colagem efetiva no PowerPoint. Isso supre a colagem automatizada não reexecutada na etapa de unificação (abaixo).

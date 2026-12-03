@@ -168,3 +168,69 @@ export function calcReleaseSchedule(
     return new Date(startedAt.getTime() + offsetDays * DAY_MS);
   });
 }
+
+// Modalidade de liberação dos Simulados (jornadas.release_mode). Não altera o
+// cronograma: decide apenas se um Simulado bloqueado, com data já atingida,
+// ainda depende da conclusão do anterior.
+export const RELEASE_MODES = ["schedule_only", "schedule_and_previous", "schedule_and_previous_full_release"] as const;
+export type JornadaReleaseMode = (typeof RELEASE_MODES)[number];
+
+// Default do banco: Jornadas anteriores à configuração mantêm a regra progressiva.
+export const LEGACY_RELEASE_MODE: JornadaReleaseMode = "schedule_and_previous";
+// Opção inicial de novas Jornadas (aplicada pela API e pela interface, não pelo banco).
+export const NEW_JORNADA_RELEASE_MODE: JornadaReleaseMode = "schedule_and_previous_full_release";
+
+export const RELEASE_MODE_LABELS: Record<JornadaReleaseMode, string> = {
+  schedule_only: "Liberação por cronograma",
+  schedule_and_previous: "Liberação progressiva",
+  schedule_and_previous_full_release: "Liberação progressiva com acesso integral",
+};
+
+export function isReleaseMode(value: unknown): value is JornadaReleaseMode {
+  return typeof value === "string" && (RELEASE_MODES as readonly string[]).includes(value);
+}
+
+export function resolveReleaseMode(value: unknown): JornadaReleaseMode {
+  return isReleaseMode(value) ? value : LEGACY_RELEASE_MODE;
+}
+
+// Data programada (YYYY-MM-DD) do último Simulado da sequência da matrícula.
+export function finalScheduledReleaseAt(items: Array<{ order_number: number; scheduled_release_at: string | null }>): string | null {
+  let last: { order_number: number; scheduled_release_at: string | null } | null = null;
+  for (const item of items) if (!last || item.order_number > last.order_number) last = item;
+  return last?.scheduled_release_at ? String(last.scheduled_release_at).slice(0, 10) : null;
+}
+
+// Para um Simulado bloqueado cuja data programada já chegou: a liberação ainda
+// exige a conclusão do anterior? Datas comparadas como YYYY-MM-DD (UTC do cron).
+export function releaseRequiresPrevious(mode: JornadaReleaseMode, finalReleaseAt: string | null, today: string): boolean {
+  if (mode === "schedule_only") return false;
+  if (mode === "schedule_and_previous_full_release" && finalReleaseAt && finalReleaseAt <= today) return false;
+  return true;
+}
+
+// Só para comunicar ao aluno o que ainda mantém um Simulado bloqueado (não decide a liberação).
+export type LockedReleaseCondition =
+  | "scheduled"
+  | "scheduled_after_previous"
+  | "scheduled_full_release"
+  | "awaiting_previous"
+  | "awaiting_previous_or_full_release"
+  | "awaiting_routine";
+
+export function lockedReleaseCondition(params: {
+  mode: JornadaReleaseMode;
+  scheduledReleaseAt: string;
+  finalReleaseAt: string | null;
+  previousCompleted: boolean;
+  today: string;
+}): LockedReleaseCondition {
+  const scheduled = params.scheduledReleaseAt.slice(0, 10);
+  const integral = params.mode === "schedule_and_previous_full_release" && Boolean(params.finalReleaseAt);
+  // Na data da liberação integral, o anterior deixa de ser exigido.
+  const atIntegralDate = integral && scheduled >= (params.finalReleaseAt as string);
+  const needsPrevious = releaseRequiresPrevious(params.mode, params.finalReleaseAt, params.today) && !params.previousCompleted && !atIntegralDate;
+  if (scheduled > params.today) return needsPrevious ? "scheduled_after_previous" : atIntegralDate ? "scheduled_full_release" : "scheduled";
+  if (!needsPrevious) return "awaiting_routine";
+  return integral ? "awaiting_previous_or_full_release" : "awaiting_previous";
+}

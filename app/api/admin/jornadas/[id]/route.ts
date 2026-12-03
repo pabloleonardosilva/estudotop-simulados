@@ -6,7 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdmin } from "@/lib/server/authGuard";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
-import { calcReleaseSchedule, isReleaseWindowClosed } from "@/app/admin/jornadas/utils";
+import { calcReleaseSchedule, finalScheduledReleaseAt, isReleaseMode, isReleaseWindowClosed, releaseRequiresPrevious, resolveReleaseMode, type JornadaReleaseMode } from "@/app/admin/jornadas/utils";
 import { simuladoReleasedPlainText, simuladoReleasedTemplate } from "@/app/lib/email/jornadaEmailTemplates";
 import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
 
@@ -181,6 +181,62 @@ async function sendRecalcReleaseEmails(
   }
 }
 
+type ImpactScheduleItem = { id: string; order_number: number; status: string; scheduled_release_at: string | null; release_email_sent_at: string | null };
+
+// Prévia (somente leitura) da troca de modalidade: quantos Simulados bloqueados
+// passam a ser liberáveis pelo release-job, com os mesmos critérios dele (data
+// atingida, matrícula ativa e válida, anterior concluído por status ou por
+// tentativa que conta). Nada é liberado aqui.
+async function computeReleaseModeImpact(
+  supabase: SupabaseClient,
+  jornadaId: string,
+  fromMode: JornadaReleaseMode,
+  toMode: JornadaReleaseMode,
+) {
+  const today = new Date().toISOString().slice(0, 10);
+  const { data: enrollments, error } = await supabase
+    .from("student_jornadas")
+    .select("id, status, expires_at, student_jornada_simulados(id, order_number, status, scheduled_release_at, release_email_sent_at)")
+    .eq("jornada_id", jornadaId)
+    .eq("status", "active")
+    .gt("expires_at", today);
+  if (error) throw error;
+
+  const rows = (enrollments || []) as Array<{ id: string; student_jornada_simulados: ImpactScheduleItem[] | null }>;
+  const itemIds = rows.flatMap((row) => (row.student_jornada_simulados || []).map((item) => item.id));
+  const completedByAttempt = new Set<string>();
+  for (let index = 0; index < itemIds.length; index += 200) {
+    const { data: attempts, error: attemptsError } = await supabase
+      .from("simulado_attempts")
+      .select("student_jornada_simulado_id")
+      .in("student_jornada_simulado_id", itemIds.slice(index, index + 200))
+      .eq("status", "completed")
+      .eq("counts_toward_limit", true);
+    if (attemptsError) throw attemptsError;
+    for (const attempt of attempts || []) completedByAttempt.add(String(attempt.student_jornada_simulado_id));
+  }
+
+  let newlyEligible = 0;
+  let notifications = 0;
+  for (const row of rows) {
+    const items = row.student_jornada_simulados || [];
+    const finalReleaseAt = finalScheduledReleaseAt(items);
+    for (const item of items) {
+      if (item.status !== "locked" || item.order_number === 1 || !item.scheduled_release_at || String(item.scheduled_release_at).slice(0, 10) > today) continue;
+      const previous = items.find((candidate) => candidate.order_number === item.order_number - 1);
+      const previousCompleted = Boolean(previous && (previous.status === "completed" || completedByAttempt.has(previous.id)));
+      const eligibleBefore = previousCompleted || !releaseRequiresPrevious(fromMode, finalReleaseAt, today);
+      const eligibleAfter = previousCompleted || !releaseRequiresPrevious(toMode, finalReleaseAt, today);
+      if (eligibleAfter && !eligibleBefore) {
+        newlyEligible++;
+        if (!item.release_email_sent_at) notifications++;
+      }
+    }
+  }
+
+  return { active_enrollments: rows.length, newly_eligible_simulados: newlyEligible, notifications };
+}
+
 // Recalcula expires_at (validade da matrícula) das matrículas ativas quando a
 // duração da Jornada muda. expires_at = started_at + duration_days. Sem isso, a
 // alteração da duração não propagava para quem já estava matriculado.
@@ -333,7 +389,7 @@ export async function PATCH(
 
     const { data: existing, error: fetchError } = await supabase
       .from("jornadas")
-      .select("id, title, status, category, planned_simulados_count, duration_days, duration_months, exam_date, effective_end_date, feedback_mode,navigation_override,owl_help_enabled,owl_help_limit,result_policy")
+      .select("id, title, status, category, planned_simulados_count, duration_days, duration_months, exam_date, effective_end_date, feedback_mode,navigation_override,owl_help_enabled,owl_help_limit,result_policy,release_mode")
       .eq("id", id)
       .single();
 
@@ -348,6 +404,15 @@ export async function PATCH(
     if (body.result_policy !== undefined) {
       if (body.result_policy !== "released" && body.result_policy !== "blocked") return NextResponse.json({ ok: false, message: "Politica de resultado invalida." }, { status: 400 });
       updates.result_policy = body.result_policy;
+    }
+    let releaseModeChange: { from: JornadaReleaseMode; to: JornadaReleaseMode } | null = null;
+    if (body.release_mode !== undefined) {
+      if (!isReleaseMode(body.release_mode)) return NextResponse.json({ ok: false, message: "Modalidade de liberação dos Simulados inválida." }, { status: 400 });
+      const currentReleaseMode = resolveReleaseMode(existing.release_mode);
+      if (body.release_mode !== currentReleaseMode) {
+        updates.release_mode = body.release_mode;
+        releaseModeChange = { from: currentReleaseMode, to: body.release_mode };
+      }
     }
 
     if (body.action === "publish") {
@@ -516,6 +581,25 @@ export async function PATCH(
     const finalExamDateStr = body.exam_date !== undefined ? ((updates.exam_date as string | null) ?? null) : (existing.exam_date ?? null);
     const finalPlannedCount = Number((updates.planned_simulados_count as number | undefined) ?? existing.planned_simulados_count);
 
+    // Com alunos matriculados, a troca de modalidade exige confirmação explícita
+    // após a prévia de impacto. Nenhuma gravação ocorre antes da confirmação.
+    if (releaseModeChange) {
+      const { count: enrollmentCount, error: enrollmentCountError } = await supabase
+        .from("student_jornadas")
+        .select("id", { count: "exact", head: true })
+        .eq("jornada_id", id);
+      if (enrollmentCountError) throw enrollmentCountError;
+      if ((enrollmentCount || 0) > 0 && body.confirm_release_mode_change !== true) {
+        const impact = await computeReleaseModeImpact(supabase, id, releaseModeChange.from, releaseModeChange.to);
+        return NextResponse.json({
+          ok: false,
+          requires_confirmation: true,
+          message: "Confirme a alteração da modalidade de liberação dos Simulados.",
+          release_mode_change: { ...releaseModeChange, enrollments: enrollmentCount || 0, ...impact },
+        }, { status: 409 });
+      }
+    }
+
     const { error: updateError } = await supabase.from("jornadas").update(updates).eq("id", id);
 
     if (updateError) {
@@ -557,7 +641,7 @@ export async function PATCH(
       }
     }
 
-    void logAdminAction({ adminUserId: admin.id, action: updates.status === "archived" ? "admin.jornada.archived" : "admin.jornada.updated", entityType: "jornada", entityId: id, request, metadata: { fields: Object.keys(updates) } });
+    void logAdminAction({ adminUserId: admin.id, action: updates.status === "archived" ? "admin.jornada.archived" : "admin.jornada.updated", entityType: "jornada", entityId: id, request, metadata: { fields: Object.keys(updates), ...(releaseModeChange ? { release_mode_from: releaseModeChange.from, release_mode_to: releaseModeChange.to } : {}) } });
     return NextResponse.json({ ok: true, message: "Jornada atualizada com sucesso." });
   } catch (error) {
     void logSystemError({ source: "api.admin.jornadas.update", error, request });

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { getStudentFromRequest } from "@/lib/server/supabaseStudentAuth";
 import { logStudentActivity, logSystemError } from "@/app/lib/server/auditLogger";
+import { finalScheduledReleaseAt, releaseRequiresPrevious, resolveReleaseMode } from "@/app/admin/jornadas/utils";
 
 type AttemptRow = {
   id: string;
@@ -41,12 +42,13 @@ function todayDateOnly() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function normalizeStatus(rawStatus: string, scheduledReleaseAt: string, previousCompleted: boolean, jornadaExpired: boolean) {
+// "Atrasado" só existe quando a modalidade ainda exige a conclusão do anterior.
+function normalizeStatus(rawStatus: string, scheduledReleaseAt: string, previousCompleted: boolean, jornadaExpired: boolean, requiresPrevious: boolean) {
   if (jornadaExpired && rawStatus !== "completed") return "expired";
   if (rawStatus === "completed") return "completed";
   if (rawStatus === "in_progress") return "in_progress";
   if (rawStatus === "available") return "available";
-  if (scheduledReleaseAt <= todayDateOnly() && !previousCompleted) return "locked_late";
+  if (scheduledReleaseAt <= todayDateOnly() && !previousCompleted && requiresPrevious) return "locked_late";
   return "locked";
 }
 
@@ -95,7 +97,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         important_guidelines,
         journey_highlights,
         exam_date,
-        effective_end_date
+        effective_end_date,
+        release_mode
       ),
       student_jornada_simulados(
         id,
@@ -193,6 +196,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
 
   const jornadaExpired = data.status === "expired" || data.expires_at <= todayDateOnly();
+  const releaseMode = resolveReleaseMode((data.jornadas as unknown as { release_mode?: string } | null)?.release_mode);
+  const finalReleaseAt = finalScheduledReleaseAt(rows);
+  const requiresPrevious = releaseRequiresPrevious(releaseMode, finalReleaseAt, todayDateOnly());
 
   const simulados = rows.map((row: any, index: number) => {
     const previous = index > 0 ? rows[index - 1] : null;
@@ -206,7 +212,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const rawStatus = row.status === "completed" && !anyCompleted
       ? (row.released_at ? "available" : "locked")
       : row.status;
-    const status = anyCompleted ? "completed" : normalizeStatus(rawStatus, row.scheduled_release_at, previousCompleted, jornadaExpired);
+    const status = anyCompleted ? "completed" : normalizeStatus(rawStatus, row.scheduled_release_at, previousCompleted, jornadaExpired, requiresPrevious);
     const limitAttempts = simAttempts.filter((attempt) => Boolean(attempt.counts_toward_limit));
     const completedAttempts = limitAttempts.filter((attempt) => attempt.status === "completed");
     const incompleteAttempts = limitAttempts.filter((attempt) => attempt.status !== "completed");
@@ -301,6 +307,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       available_simulados: available,
       progress_percent,
       late_simulado: late,
+      release_mode: releaseMode,
+      final_release_at: finalReleaseAt,
+      // Mesmo "hoje" usado nos status acima: a tela compara datas sem depender do fuso do navegador.
+      reference_date: todayDateOnly(),
     },
     simulados,
   });

@@ -3,6 +3,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdminPage } from "@/lib/server/authGuard";
 import EditarJornadaClient from "./page-client";
 import type { Jornada, JornadaSimulado, AvailableSimulado } from "../../types";
+import { resolveReleaseMode } from "../../utils";
 
 async function getData(id: string) {
   const supabase = createSupabaseAdminClient();
@@ -51,6 +52,7 @@ async function getData(id: string) {
     important_guidelines: j.important_guidelines || null,
     journey_highlights: Array.isArray(j.journey_highlights) ? j.journey_highlights : [],
     planned_simulados_count: j.planned_simulados_count || 0,
+    release_mode: resolveReleaseMode(j.release_mode),
     duration_days: j.duration_days ?? null,
     max_attempts: j.max_attempts,
     feedback_mode: j.feedback_mode, navigation_override: j.navigation_override, owl_help_enabled: j.owl_help_enabled, owl_help_limit: j.owl_help_limit, result_policy: j.result_policy,

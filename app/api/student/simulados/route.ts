@@ -4,6 +4,13 @@ import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { getStudentFromRequest } from "@/lib/server/supabaseStudentAuth";
 import { logSystemError } from "@/app/lib/server/auditLogger";
 import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
+import {
+  finalScheduledReleaseAt,
+  lockedReleaseCondition,
+  resolveReleaseMode,
+  type JornadaReleaseMode,
+  type LockedReleaseCondition,
+} from "@/app/admin/jornadas/utils";
 
 type AttemptRow = {
   id: string;
@@ -64,7 +71,7 @@ export async function GET(request: Request) {
 
   const { data: studentJornadas, error: studentJornadasError } = await supabase
     .from("student_jornadas")
-    .select("id, jornada_id, jornadas:jornada_id(id, title, max_attempts)")
+    .select("id, jornada_id, jornadas:jornada_id(id, title, max_attempts, release_mode)")
     .eq("student_id", student.id)
     .eq("status", "active")
     .gt("expires_at", new Date().toISOString().slice(0, 10));
@@ -78,12 +85,13 @@ export async function GET(request: Request) {
   }
 
   const studentJornadaIds = (studentJornadas || []).map((row) => row.id);
-  const studentJornadaMeta = new Map<string, { title: string | null; maxAttempts: number }>();
+  const studentJornadaMeta = new Map<string, { title: string | null; maxAttempts: number; releaseMode: JornadaReleaseMode }>();
   for (const row of studentJornadas || []) {
     const jornada = Array.isArray((row as any).jornadas) ? (row as any).jornadas[0] : (row as any).jornadas;
     studentJornadaMeta.set(row.id, {
       title: jornada?.title || null,
       maxAttempts: jornada.max_attempts,
+      releaseMode: resolveReleaseMode(jornada?.release_mode),
     });
   }
 
@@ -99,6 +107,51 @@ export async function GET(request: Request) {
       { ok: false, message: "Não foi possível carregar os simulados." },
       { status: 500 },
     );
+  }
+
+  // Comunicação dos Simulados de Jornada ainda bloqueados: condição real (data, anterior,
+  // liberação integral ou rotina). Leitura apenas; a liberação continua com o release-job.
+  const today = new Date().toISOString().slice(0, 10);
+  const lockedInfo = new Map<string, { condition: LockedReleaseCondition; fullReleaseAt: string | null }>();
+  const lockedRows = (releaseRows || []).filter((row) => !["available", "in_progress", "completed"].includes(row.status));
+  if (lockedRows.length) {
+    const enrollmentIds = [...new Set(lockedRows.map((row) => row.student_jornada_id))];
+    const { data: scheduleRows, error: scheduleError } = await supabase
+      .from("student_jornada_simulados")
+      .select("id, student_jornada_id, order_number, status, scheduled_release_at")
+      .in("student_jornada_id", enrollmentIds);
+    const previousIds = (scheduleRows || []).map((row) => row.id);
+    const { data: countedAttempts, error: countedError } = previousIds.length
+      ? await supabase
+          .from("simulado_attempts")
+          .select("student_jornada_simulado_id")
+          .eq("student_id", student.id)
+          .eq("status", "completed")
+          .eq("counts_toward_limit", true)
+          .in("student_jornada_simulado_id", previousIds)
+      : { data: [], error: null };
+    if (scheduleError || countedError) {
+      void logSystemError({ source: "api.student.simulados_list.release_condition", error: scheduleError || countedError, request });
+    } else {
+      const completedIds = new Set((countedAttempts || []).map((row) => row.student_jornada_simulado_id));
+      for (const row of lockedRows) {
+        const enrollmentRows = (scheduleRows || []).filter((item) => item.student_jornada_id === row.student_jornada_id);
+        const current = enrollmentRows.find((item) => item.id === row.id);
+        const previous = current ? enrollmentRows.find((item) => item.order_number === current.order_number - 1) : null;
+        const mode = studentJornadaMeta.get(row.student_jornada_id)!.releaseMode;
+        const finalReleaseAt = finalScheduledReleaseAt(enrollmentRows);
+        lockedInfo.set(row.id, {
+          condition: lockedReleaseCondition({
+            mode,
+            scheduledReleaseAt: String(row.scheduled_release_at),
+            finalReleaseAt,
+            previousCompleted: !previous || previous.status === "completed" || completedIds.has(previous.id),
+            today,
+          }),
+          fullReleaseAt: mode === "schedule_and_previous_full_release" ? finalReleaseAt : null,
+        });
+      }
+    }
   }
 
   const releaseContexts = (releaseRows || []).map((row) => ({
@@ -230,6 +283,8 @@ export async function GET(request: Request) {
       disqualified_count: disqualified.length,
       locked,
       release_date: locked ? context?.releaseDate ?? null : null,
+      release_condition: locked ? lockedInfo.get(context!.id)?.condition ?? null : null,
+      full_release_at: locked ? lockedInfo.get(context!.id)?.fullReleaseAt ?? null : null,
       jornada_id: context?.studentJornadaId ?? null,
       jornada_title: context?.jornadaTitle ?? null,
       event_id: context?.eventId ?? null,

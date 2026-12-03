@@ -9,6 +9,78 @@ import {
   type AttemptExecutionContext,
 } from "@/lib/server/studentAssertions";
 import { logStudentActivity, logSystemError } from "@/app/lib/server/auditLogger";
+import { releaseRequiresPrevious, resolveReleaseMode } from "@/app/admin/jornadas/utils";
+
+type LockedReleaseRow = { student_jornada_id: string; order_number: number; scheduled_release_at: string | null };
+
+function formatBrDate(value: string) {
+  const [year, month, day] = value.slice(0, 10).split("-");
+  return `${day}/${month}/${year}`;
+}
+
+// Somente o texto da recusa (403): com a data já atingida, informa a condição que ainda
+// mantém o Simulado bloqueado. Não participa da decisão de acesso.
+async function lockedSimuladoMessage(
+  supabase: ReturnType<typeof createSupabaseAdminClient>,
+  studentId: string,
+  rows: LockedReleaseRow[],
+) {
+  const base = "Este simulado ainda não foi liberado na sua Jornada.";
+  const row = rows
+    .filter((item) => item.scheduled_release_at)
+    .sort((a, b) => String(a.scheduled_release_at).localeCompare(String(b.scheduled_release_at)))[0];
+  if (!row?.scheduled_release_at) return base;
+
+  const scheduled = String(row.scheduled_release_at).slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  if (scheduled > today) return `${base} Liberação prevista para ${formatBrDate(scheduled)}.`;
+
+  const reached = `${base} A data programada (${formatBrDate(scheduled)}) já chegou.`;
+  const [enrollment, last, previous] = await Promise.all([
+    supabase.from("student_jornadas").select("jornadas:jornada_id(release_mode)").eq("id", row.student_jornada_id).maybeSingle(),
+    supabase
+      .from("student_jornada_simulados")
+      .select("scheduled_release_at")
+      .eq("student_jornada_id", row.student_jornada_id)
+      .order("order_number", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("student_jornada_simulados")
+      .select("id, status")
+      .eq("student_jornada_id", row.student_jornada_id)
+      .eq("order_number", row.order_number - 1)
+      .maybeSingle(),
+  ]);
+  if (enrollment.error || last.error || previous.error) return reached;
+
+  const jornada = enrollment.data?.jornadas as unknown as { release_mode?: string } | { release_mode?: string }[] | null;
+  const mode = resolveReleaseMode(Array.isArray(jornada) ? jornada[0]?.release_mode : jornada?.release_mode);
+  const finalReleaseAt = last.data?.scheduled_release_at ? String(last.data.scheduled_release_at).slice(0, 10) : null;
+
+  let previousCompleted = row.order_number <= 1 || previous.data?.status === "completed";
+  if (!previousCompleted && previous.data?.id) {
+    const { data: attempt, error } = await supabase
+      .from("simulado_attempts")
+      .select("id")
+      .eq("student_id", studentId)
+      .eq("student_jornada_simulado_id", previous.data.id)
+      .eq("status", "completed")
+      .eq("counts_toward_limit", true)
+      .limit(1)
+      .maybeSingle();
+    if (error) return reached;
+    previousCompleted = Boolean(attempt);
+  }
+
+  if (releaseRequiresPrevious(mode, finalReleaseAt, today) && !previousCompleted) {
+    const integral = mode === "schedule_and_previous_full_release" && finalReleaseAt
+      ? ` ou aguarde a liberação integral em ${formatBrDate(finalReleaseAt)}`
+      : "";
+    return `${reached} Para liberá-lo, conclua o simulado anterior${integral}.`;
+  }
+  return `${reached} A liberação automática está prevista para a próxima rotina de processamento.`;
+}
 
 export async function GET(
   request: Request,
@@ -102,7 +174,7 @@ export async function GET(
 
       const { data: releaseRows } = await supabase
         .from("student_jornada_simulados")
-        .select("status, scheduled_release_at")
+        .select("status, scheduled_release_at, student_jornada_id, order_number")
         .eq("simulado_id", id)
         .in("student_jornada_id", studentJornadaIds.length ? studentJornadaIds : ["00000000-0000-0000-0000-000000000000"]);
 
@@ -111,16 +183,11 @@ export async function GET(
       );
 
       if (!released) {
-        const nextReleaseDate = (releaseRows || [])
-          .map((row) => row.scheduled_release_at)
-          .filter(Boolean)
-          .sort()[0] || null;
         return NextResponse.json(
           {
             ok: false,
-            message: nextReleaseDate
-              ? `Este simulado ainda não foi liberado na sua Jornada. Disponível em ${nextReleaseDate}.`
-              : "Este simulado ainda não foi liberado na sua Jornada.",
+            message: await lockedSimuladoMessage(supabase, student.id, (releaseRows || []) as LockedReleaseRow[])
+              .catch(() => "Este simulado ainda não foi liberado na sua Jornada."),
           },
           { status: 403 },
         );

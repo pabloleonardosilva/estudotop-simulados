@@ -377,6 +377,8 @@ PARA cada student_jornada_simulados com status = 'locked':
 
 **Regra em uma frase:** um simulado é liberado quando o anterior for concluído **OU** quando chegar a data de liberação do simulado seguinte — o que ocorrer primeiro.
 
+> **Substituída (registro histórico).** O código implementou a regra cumulativa (data programada **E** conclusão do anterior), e desde 03/12/2026 (implementação local, publicação pendente) cada Jornada escolhe sua modalidade de liberação. Regra vigente: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modalidades de liberação dos Simulados da Jornada".
+
 ---
 
 ## 8. CANCELAMENTO DE MATRÍCULA
