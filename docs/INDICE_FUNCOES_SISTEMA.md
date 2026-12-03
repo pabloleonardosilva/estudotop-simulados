@@ -8,6 +8,41 @@
 - Jornada + Simulado, Evento de Simulado e integração Hotmart (concessão, idempotência, reversão) homologados em produção. Nova política Git: `main` é branch padrão; branch/worktree separada é exceção de alto risco (`docs/01-POLITICA-GIT.md`, Seção 7.1).
 - Resumo consolidado completo: `docs/status-atual.md`, entrada "Fechamento técnico e homologação de produção — setembro/2026".
 
+## Modo Print de Simulados — botão "Captura para slide" com cópia para o PowerPoint (03/12/2026; homologado pelo proprietário, inclusive a colagem no PowerPoint; commit e push em main; validação em produção pendente)
+
+**Homologação e pendências:** o proprietário homologou a captura, o botão único "Captura para slide" e a colagem efetiva no PowerPoint. Sprint encerrada com commit único e push em `main` (deploy automático da Vercel, sem deploy manual). Pendente: conferência em produção (HTTPS, sessão autenticada e imagens do Storage). Sem migration nem alteração no banco.
+
+**Tela:** `/simulados/[id]/print?popup=1&mode=slide&question=N` (aberta pelo botão **Printar** de `/simulados/[id]/editar`).
+
+**Barra (unificação visual, 03/12/2026):** Sair do modo printar | **Captura para slide** · Lista contínua | ‹ · N / total · › · Imprimir. Existe um único botão **"Captura para slide"**, na posição original do seletor (à esquerda de "Lista contínua"), com ícone de câmera (`Camera` do `lucide-react`). Ele tem a mesma altura, padding, raio e texto dos demais botões; o destaque vem só da cor: fundo `#FFF1E4`, borda `#EA914B` e texto `#B04E0B`, uma variação um pouco mais escura da referência `#BC550C` para atingir contraste AA (~4,8:1). No hover, fundo `#FFE6CF`; ao pressionar, deslocamento de 1px. Sem sombra nem animação contínua. O antigo botão "Copiar questão" ao lado de "Imprimir" foi removido.
+- **No modo slide:** é um `<button>` que captura a questão exibida e copia o PNG para a área de transferência, sem recarregar nem mudar a URL. Estados aguardando/capturando/sucesso/erro aparecem pelo ícone (câmera, girando, check, alerta), por `aria-busy`, pelo flash e pelo toast. O rótulo fica fixo.
+- **Na Lista contínua:** é um link para `mode=slide` (mantém a questão da URL). O primeiro clique só volta ao slide, sem copiar; os cliques seguintes capturam.
+
+**Diagnóstico (03/12/2026):** a barra não tinha ação de cópia de imagem. A implementação de cópia usada anteriormente pelo proprietário **não foi localizada** nas fontes disponíveis localmente: histórico Git, inclusive o reflog desde 30/04/2026 e a branch Hotmart; pacotes `Pacotes/Sistema_*.zip` de julho a setembro; backups. A busca cobriu `ClipboardItem`, `clipboard.write`, `html2canvas`, `toBlob` e `flash`. Ao recuperar o comportamento, apareceu um obstáculo técnico real: o **html2canvas 1.4.1 aborta** com `Attempting to parse an unsupported color function "lab"` ao capturar elementos estilizados com classes do **Tailwind 4**, que gera cores em `lab()`/`oklch()`. Qualquer captura do slide por html2canvas falhava inteira. Raio-X e Modo Apresentação não são afetados porque desenham cartões próprios com cores em hexadecimal.
+
+**Implementação (reaproveita o motor do Modo Apresentação; nenhum terceiro motor de captura):**
+
+| Arquivo | Papel |
+|---|---|
+| `app/simulados/[id]/print/PrintSlideCopy.ts` (novo) | `findSlideFrame` (retângulo 16:9 de `PrintSlideFrame`); `measureCaptureFontSize`; `renderSlidePng`; `copySlideQuestionToClipboard`. |
+| `app/simulados/[id]/print/PrintToolbar.tsx` | Botão "Captura para slide" (estados `idle/copying/copied/error`, trava contra clique duplo; na Lista contínua, link de volta ao slide), flash discreto (420 ms, respeita `prefers-reduced-motion`) e toast "Questão copiada! Ctrl + V no PowerPoint.", ambos **somente depois** de o navegador confirmar a escrita. Em erro, toast com a causa e nova tentativa liberada; detalhe técnico só no console. Flash e toast ficam fora da barra (cujo `backdrop-blur` prenderia elementos `fixed`) e são `no-print`. |
+| `app/questoes/[id]/preview/question-image-capture.tsx` | Só passaram a ser exportados `waitForImages`, `renderCardPng` (com parâmetro opcional `prepareClone`, não usado pelo Modo Apresentação) e `CAPTURE_TOO_LONG_ERROR`. A escrita no clipboard foi centralizada em `writeCapturePngToClipboard` (`ClipboardItem` com Promise, que preserva o gesto do usuário). `copyQuestionCaptureToClipboard` delega a ela com a mesma lógica. |
+| `app/simulados/[id]/print/page.tsx` | Fonte do modo slide restaurada para `Aptos, "Aptos Display", Arial, Helvetica, sans-serif`, como aprovado em 21/06. O commit `29c497b` (27/08) a tinha trocado por Inter. Nenhuma outra mudança. |
+
+**Como a captura funciona:**
+- Captura exatamente o retângulo 16:9 exibido, em escala 3× (o PNG tem 3× o tamanho do retângulo em px CSS), com fundo branco opaco. Não inclui barra, botões, toast, flash, barra de rolagem nem o indicador do Next.js.
+- Se a questão cabe na tela (mesmo critério do `PrintSlideScaler`), a imagem usa exatamente a fonte exibida.
+- Se há rolagem interna, a fonte é reduzida **só no clone** até o conteúdo inteiro caber, com piso de 1/96 da largura do slide (cerca de 10 pt num slide de 13,33"). Se nem assim couber, nada é copiado e o usuário vê "A questão não cabe inteira em um slide com fonte legível…" (sem corte silencioso).
+- No clone: rolagem zerada, `overflow` oculto, cores `lab/oklch/lch/oklab/color()` convertidas para `rgb` pelo canvas do navegador e tamanho arredondado para cima (< 1 px), para não sobrar pixel transparente.
+- A tela, o `PrintSlideFrame` e o `PrintSlideScaler` não mudam.
+
+**Testes:** `tests/print-slide-copy.spec.ts` monta o Server Component real do Modo Print (Supabase e autenticação substituídos por stubs) com React 19, html2canvas e o CSS do build, no Chromium. A área de transferência é a real do navegador.
+- **Cobertura:** questão pequena, média, grande com rolagem (conteúdo inteiro, sem barra e sem corte), com imagem, HTML rico (estilo inline neutralizado), tela intacta após a captura, comparação com o print da tela, fonte Aptos.
+- **Fluxo:** cinco capturas sucessivas navegando pela barra (cada uma corresponde à questão exibida; voltar à questão 2 reproduz a mesma imagem), capturas repetidas sem recarregar, cliques rápidos (uma única escrita).
+- **Erros sem sucesso falso:** escrita bloqueada com nova tentativa, imagem que não carrega, questão longa demais, navegador sem suporte.
+- **Outros:** resoluções de 1280×720 a 1920×1080 com zoom de 125% e 150%; Lista contínua; barra; impressão.
+- **Colagem real:** o grupo "colagem real" abre **Chrome e Edge instalados, com janela**, confere a imagem na área de transferência do Windows e cola no **PowerPoint** via COM (apresentação temporária, fechada sem salvar). Resultado: forma tipo 13 (imagem) em 16:9. Por abrir janelas e sobrescrever a área de transferência, esse grupo só roda com `PRINT_PASTE_REAL=1`.
+
 ## Catálogo global de Tópicos paginado — `fetchAllTopics` (21/11/2026, com etapa complementar; commit e push em main; homologação visual pendente)
 
 **Defeito:** o Gerenciamento de Tópicos (`/topicos`) mostrava 10 dos 16 tópicos do assunto Google Search, enquanto o campo Tópicos Avaliados (`EvaluatedTopicsInput`) sugeria os 16 (por exemplo "Uso do Operador Site").

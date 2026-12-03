@@ -1,5 +1,46 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 03/12/2026 - Encerramento da Sprint Modo Print (commit e push em main)
+
+- **Homologação:** o proprietário homologou a captura, o botão único "Captura para slide" e a colagem efetiva no PowerPoint. Isso supre a colagem automatizada não reexecutada na etapa de unificação (abaixo).
+- **Versionamento:** código, testes e documentação das duas entradas abaixo reunidos em um único commit, enviado para `origin/main`. O push dispara o deploy automático da Vercel (Production Branch `main`); nenhum deploy manual, migration ou alteração no banco.
+- **Validação final:** TypeScript, ESLint, build, `git diff --check` e `tests/print-slide-copy.spec.ts` reexecutados antes do commit; a auditoria de `git status` em `question-presentation-mode.spec.ts:1664` reexecutada após o commit, com a árvore limpa.
+- **Pendente:** conferência em produção (HTTPS, sessão autenticada e imagens do Storage).
+
+## 03/12/2026 - Modo Print: botão único "Captura para slide" (unificação visual; homologada; versionada no encerramento acima)
+
+- **Contexto:** a captura e cópia para o PowerPoint foi homologada pessoalmente pelo proprietário. Esta etapa só reorganiza a barra.
+- **Mudança:**
+  - O botão de cópia virou **"Captura para slide"**, na posição original à esquerda de "Lista contínua", com ícone de câmera, fundo `#FFF1E4`, borda `#EA914B` e texto `#B04E0B` (contraste AA).
+  - Tem altura, padding e texto idênticos aos demais botões.
+  - O botão redundante ao lado de "Imprimir" foi removido.
+  - No modo slide captura e copia, sem recarregar. Na Lista contínua o primeiro clique só volta ao slide, sem copiar.
+- **Arquivos desta etapa:** `app/simulados/[id]/print/PrintToolbar.tsx`; testes em `tests/print-slide-copy.spec.ts` atualizados (nome, posição, aparência, transições e responsividade); os três documentos. Motor de captura (`PrintSlideCopy.ts`, `question-image-capture.tsx`), `PrintSlideFrame`, `PrintSlideScaler` e a fonte Aptos inalterados nesta etapa.
+- **Validação:** `tests/print-slide-copy.spec.ts` 27/27 no Chromium com a área de transferência real (2 de colagem real ficam desativados por padrão). TypeScript, ESLint, build e `git diff --check` aprovados. Suíte local completa: 1080 aprovados, 2 desativados (colagem real) e 1 falha, a auditoria de `git status` em `question-presentation-mode.spec.ts:1664`, que lista só os 4 arquivos pendentes desta tarefa e passa com a árvore limpa.
+- **Colagem real no PowerPoint nesta etapa: não executada.** A área de transferência do Windows estava bloqueada durante os testes: nenhum processo conseguia abri-la, nem uma leitura direta pelo PowerShell, em 5 tentativas seguidas, e havia um PowerPoint aberto pelo usuário. A mesma colagem real passou 2/2 (Chrome e Edge) antes desta etapa, com o motor de captura idêntico. Reexecutar com `PRINT_PASTE_REAL=1` quando a área de transferência estiver livre.
+
+## 03/12/2026 - Modo Print: "Copiar questão" envia o slide para a área de transferência (implementado e testado; botão depois unificado em "Captura para slide"; versionado no encerramento acima)
+
+- **Problema:** no Modo Print, o clique não colocava a imagem da questão na área de transferência e nada era colado no PowerPoint.
+- **Causa:**
+  - A barra não tinha ação de cópia: "Captura para slide" é o seletor de modo (link que recarrega a página).
+  - A implementação anterior de cópia não foi localizada nas fontes disponíveis.
+  - Além disso, o html2canvas 1.4.1 aborta com as cores `lab()`/`oklch()` do Tailwind 4, o que impedia qualquer captura do slide.
+- **Correção:**
+  - Botão "Copiar questão" ao lado de "Imprimir", sobre o motor de captura do Modo Apresentação.
+  - Cores convertidas para `rgb` só na cópia desenhada.
+  - Questão com rolagem copiada inteira, ou aviso claro se não couber de forma legível.
+  - Flash e toast "Questão copiada! Ctrl + V no PowerPoint." só após a confirmação.
+  - Fonte Aptos do slide restaurada (aprovada em 21/06).
+- **Arquivos:** `app/simulados/[id]/print/PrintToolbar.tsx`, `app/simulados/[id]/print/page.tsx` (só a fonte), `app/questoes/[id]/preview/question-image-capture.tsx` (exportações e escrita centralizada; comportamento do Modo Apresentação inalterado). **Novos:** `app/simulados/[id]/print/PrintSlideCopy.ts` e `tests/print-slide-copy.spec.ts`. **Documentação:** este arquivo, `docs/INDICE_FUNCOES_SISTEMA.md` e `docs/Sprint-simulados.md`.
+- **Validação:**
+  - `tests/print-slide-copy.spec.ts`: 23/23 no Chromium, com a área de transferência real.
+  - Colagem real (`PRINT_PASTE_REAL=1`): 2/2. Chrome e Edge instalados, com janela, colocaram a imagem na área de transferência do Windows (4176×2349 px no teste) e o Ctrl+V no PowerPoint (via COM) inseriu uma imagem 16:9.
+  - Modo Apresentação e Raio-X: 92/93. A única falha é a auditoria de `git status` em `question-presentation-mode.spec.ts:1664`, que lista só os 4 arquivos pendentes desta tarefa; o teste não foi alterado e passa com a árvore limpa.
+  - TypeScript aprovado. ESLint sem erros (2 avisos `<img>` preexistentes em `page.tsx`). Build aprovado. Suíte local completa (`PLAYWRIGHT_LOCAL_ONLY=1`, sem a colagem real): 1076/1077, com a mesma única falha de auditoria de `git status`.
+- **Pendente (não homologado):** conferência pelo proprietário com sessão autenticada e dados reais (imagens do Storage), e HTTPS de produção após deploy autorizado.
+- **Estado:** somente local, na `main` (HEAD `98fb2e9`). Sem commit, push, deploy, migration ou alteração no banco.
+
 ## 21/11/2026 - Catálogo de Tópicos: paginação do catálogo global + etapa complementar (commit e push em main; homologação visual autenticada pendente)
 
 O Gerenciamento de Tópicos (`/topicos`) passou a receber todos os tópicos. Antes, o assunto Google Search mostrava 10 dos seus 16 tópicos; os 6 ausentes ("Uso do Operador…" e "Utilização de Múltiplos Operadores") apareciam apenas nas sugestões do campo Tópicos Avaliados.

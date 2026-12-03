@@ -18,7 +18,7 @@ export const CAPTURE_IMAGE_ERROR =
 export const CAPTURE_UNSUPPORTED_ERROR = "Este navegador não permite copiar imagens para a área de transferência.";
 export const CAPTURE_BLOCKED_ERROR = "O navegador bloqueou o acesso à área de transferência. Nada foi copiado.";
 export const CAPTURE_GENERIC_ERROR = "Não foi possível copiar a questão como imagem.";
-const CAPTURE_TOO_LONG_ERROR = "A questão é longa demais para ser copiada como uma única imagem. Nada foi copiado.";
+export const CAPTURE_TOO_LONG_ERROR = "A questão é longa demais para ser copiada como uma única imagem. Nada foi copiado.";
 
 // Mesma sonda usada pelo html2canvas 1.4.1 para medir a linha de base das fontes no documento ORIGINAL.
 const H2C_METRICS_PROBE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -93,7 +93,8 @@ function QuestionCaptureCard({ data }: { data: QuestionCaptureData }) {
   );
 }
 
-async function waitForImages(card: HTMLElement) {
+// Também usada pelo Modo Print de Simulados (app/simulados/[id]/print/PrintSlideCopy.ts).
+export async function waitForImages(card: HTMLElement) {
   await Promise.all(
     Array.from(card.querySelectorAll("img")).map(async (img) => {
       try {
@@ -106,7 +107,9 @@ async function waitForImages(card: HTMLElement) {
   );
 }
 
-async function renderCardPng(card: HTMLElement): Promise<Blob> {
+// prepareClone ajusta só o clone que o html2canvas desenha (o documento visível não muda). O Modo
+// Apresentação não o usa; o Modo Print o usa para desenhar o slide inteiro, sem rolagem.
+export async function renderCardPng(card: HTMLElement, prepareClone?: (clone: HTMLElement) => void): Promise<Blob> {
   const { default: html2canvas } = await import("html2canvas");
   const { width, height } = card.getBoundingClientRect();
   const scale = Math.min(QUESTION_CAPTURE_SCALE, MAX_CANVAS_SIDE / width, MAX_CANVAS_SIDE / height);
@@ -126,6 +129,7 @@ async function renderCardPng(card: HTMLElement): Promise<Blob> {
       onclone: (doc, clone) => {
         // SVG vira imagem isolada no html2canvas; sem cor explícita, currentColor sai preto.
         clone.querySelectorAll("svg").forEach((svg) => svg.setAttribute("color", doc.defaultView!.getComputedStyle(svg).color));
+        prepareClone?.(clone);
       },
     });
   } finally {
@@ -156,10 +160,10 @@ export async function renderQuestionCapture(data: QuestionCaptureData): Promise<
 }
 
 // Precisa ser chamada diretamente no handler do clique: o Blob entra como Promise no ClipboardItem para
-// preservar o gesto do usuário (exigência do Safari).
-export async function copyQuestionCaptureToClipboard(data: QuestionCaptureData) {
+// preservar o gesto do usuário (exigência do Safari). Só resolve depois que o navegador confirma a escrita.
+export async function writeCapturePngToClipboard(makePng: () => Promise<Blob>) {
   if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) throw new Error(CAPTURE_UNSUPPORTED_ERROR);
-  const png = renderQuestionCapture(data);
+  const png = makePng();
   try {
     await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
   } catch (error) {
@@ -167,6 +171,10 @@ export async function copyQuestionCaptureToClipboard(data: QuestionCaptureData) 
     if (renderError instanceof Error) throw renderError;
     throw new Error(error instanceof Error && error.name === "NotAllowedError" ? CAPTURE_BLOCKED_ERROR : CAPTURE_GENERIC_ERROR);
   }
+}
+
+export async function copyQuestionCaptureToClipboard(data: QuestionCaptureData) {
+  return writeCapturePngToClipboard(() => renderQuestionCapture(data));
 }
 
 // Valores do cartão .rx-question-card do Raio-X com os overrides do tema Clean (.rx-theme-clean): mesma

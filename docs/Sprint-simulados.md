@@ -1,5 +1,27 @@
 # Sprint Simulados — Documentação Técnica e Funcional
 
+## 03/12/2026 — Modo Print: captura e cópia da questão para colar no PowerPoint (homologada pelo proprietário, inclusive a colagem no PowerPoint; commit e push em main)
+
+- **Encerramento:** captura, botão único "Captura para slide" e colagem efetiva no PowerPoint homologados pelo proprietário. Código, testes e documentação reunidos em um único commit em `main` (deploy automático da Vercel; sem deploy manual, migration ou alteração no banco).
+
+- **Unificação visual (após a homologação):** o botão de cópia passou a se chamar **"Captura para slide"** e ocupa a posição original do seletor (à esquerda de "Lista contínua"), com ícone de câmera e laranja suave, sem mudar de tamanho. O botão redundante ao lado de "Imprimir" foi removido. No modo slide, o botão captura e copia, sem recarregar. Na Lista contínua, o primeiro clique só volta ao slide, sem copiar. Só `PrintToolbar.tsx` mudou nesta etapa; o motor de captura homologado ficou intacto.
+
+Registro da implementação (mesma data):
+
+- **Sintoma relatado:** no Modo Print (`/simulados/[id]/print?popup=1&mode=slide&question=N`), o clique dava um "flash", mas nada era colado no PowerPoint.
+- **Diagnóstico:**
+  - A barra não tinha ação de cópia de imagem. O botão "Captura para slide" é o seletor de modo: um link que recarrega a página, o que produz o flash, e não copia nada.
+  - A implementação de cópia usada antes não foi localizada nas fontes disponíveis (Git com reflog desde 30/04/2026, pacotes de julho a setembro, backups).
+  - Ao recuperar o comportamento, foi comprovado que o html2canvas 1.4.1 aborta com as cores `lab()`/`oklch()` geradas pelo Tailwind 4 ("unsupported color function"), então qualquer captura do slide falhava.
+- **Solução:**
+  - Botão **"Copiar questão"** ao lado de "Imprimir", só no modo slide. Ele copia como PNG exatamente o retângulo 16:9 da questão exibida, reaproveitando o motor de captura do Modo Apresentação (`question-image-capture.tsx`).
+  - Flash e toast "Questão copiada! Ctrl + V no PowerPoint." aparecem só após a confirmação da área de transferência. Erros mostram a causa, sem sucesso falso.
+  - Questões com rolagem são capturadas inteiras (fonte ajustada só na imagem, com piso legível de 1/96 da largura do slide). Se não couberem nem assim, o usuário é avisado e nada é copiado.
+  - Fonte Aptos do modo slide restaurada, como aprovado em 21/06.
+  - O layout aprovado, `PrintSlideFrame`, `PrintSlideScaler`, a navegação, a Lista contínua e a impressão não mudaram.
+- **Testes:** `tests/print-slide-copy.spec.ts` (23 no Chromium do Playwright com a área de transferência real, mais 2 de colagem real no Chrome e no Edge com janela, com a imagem na área de transferência do Windows e colada no PowerPoint). Após a unificação: 27 no Chromium. Detalhes: `docs/INDICE_FUNCOES_SISTEMA.md`, seção "Modo Print de Simulados — botão "Captura para slide"".
+- **Pendente:** conferência em produção (HTTPS, sessão autenticada, imagens do Storage) após o deploy automático.
+
 ## 21/11/2026 — Catálogo global de Tópicos paginado (commit e push em main; homologação visual pendente)
 
 - **Defeito:** o Gerenciamento de Tópicos mostrava 10 dos 16 tópicos de Google Search; os filtros de Tópico do Banco de Questões e da Revisão e o modal do Banco no editor de Simulados também não recebiam o catálogo completo.
