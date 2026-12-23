@@ -60,7 +60,7 @@ IP, user-agent, identificadores e rotas são dados técnicos vinculáveis a pess
 
 ## Exclusão definitiva de aluno (2026-08-21)
 
-`POST /api/admin/students/[id]/hard-delete` registra `student_hard_deleted` em `system_activity_logs` (sucesso) e `admin.hard_delete_wrong_password` em `security_event_logs` (senha do Admin incorreta). Os próprios logs de segurança/sistema/sessão do aluno excluído (`security_event_logs`, `system_activity_logs`, `system_error_logs`, `user_sessions`) **não são removidos** por essa operação — não possuem FK para `students`/`profiles` e permanecem sob a retenção de 180 dias já recomendada acima, referenciando um `actor_id` de conta já removida.
+`POST /api/admin/students/[id]/hard-delete` registra `student_hard_deleted` em `system_activity_logs` (sucesso; desde 23/12/2026, com `mode` `full_identity`/`student_condition_only` e inventário `had_history[{type,count}]`, nunca a senha) e `admin.hard_delete_wrong_password` em `security_event_logs` (senha do Admin incorreta, HTTP 403). Falhas parciais vão para `system_error_logs` (source `student_hard_delete_api`) com a etapa/tabela. Os próprios logs de segurança/sistema/sessão do aluno excluído (`security_event_logs`, `system_activity_logs`, `system_error_logs`, `user_sessions`) **não são removidos** por essa operação — não possuem FK para `students`/`profiles` e permanecem sob a retenção de 180 dias já recomendada acima, referenciando um `actor_id` de conta já removida.
 
 ## Eventos deliberadamente não instrumentados
 

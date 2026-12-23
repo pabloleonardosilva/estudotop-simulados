@@ -37,4 +37,9 @@ Solicitações de acesso, correção, exportação, oposição ou exclusão exig
 
 ## Exclusão definitiva de aluno (2026-08-21)
 
-Além da exclusão comum (bloqueada quando há histórico), existe uma exceção controlada — `POST /api/admin/students/[id]/hard-delete` — que remove definitivamente o aluno e seu patrimônio pedagógico mesmo com histórico, mediante reautenticação da senha do Admin e confirmação textual explícita. Logs de segurança/sistema (IP, user-agent, ator) não são apagados nessa operação, por não pertencerem à conta do titular e por estarem sob a política de retenção de `SEGURANCA_LOGS_AUDITORIA.md`. Ver `docs/INDICE_FUNCOES_SISTEMA.md`, seção de gestão de Alunos, para o detalhamento técnico completo.
+A exclusão comum detecta histórico (409) e encaminha para a exclusão total com confirmação reforçada, a exceção controlada — `POST /api/admin/students/[id]/hard-delete` — que remove definitivamente o aluno e seu patrimônio pedagógico mesmo com histórico, mediante reautenticação da senha do Admin e confirmação textual explícita. Logs de segurança/sistema (IP, user-agent, ator) não são apagados nessa operação, por não pertencerem à conta do titular e por estarem sob a política de retenção de `SEGURANCA_LOGS_AUDITORIA.md`. Ver `docs/INDICE_FUNCOES_SISTEMA.md`, seção de gestão de Alunos, para o detalhamento técnico completo.
+
+Revisão de 23/12/2026:
+- Registros comerciais Hotmart (transações, vínculos de acesso e histórico) são preservados e, enquanto existirem, impedem a exclusão (409, nada é apagado). A exclusão ou anonimização desses registros depende de validação jurídica e não está implementada.
+- Quando a mesma identidade também é professor, a exclusão remove apenas os dados de aluno; a conta e o papel profissional permanecem.
+- No aluno puro, os resíduos cadastrais do e-mail (confirmações, tentativa de cadastro, intents não consumidas) também são removidos. Isso permite usar a exclusão como reset total de um aluno puro de teste, com novo cadastro posterior do mesmo e-mail. Para preservar conta e histórico, a ação correta continua sendo desativar.

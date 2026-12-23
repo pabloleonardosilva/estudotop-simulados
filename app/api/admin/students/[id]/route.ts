@@ -4,6 +4,14 @@ import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { logActivity } from "@/lib/logging/activity-log";
 import { logSystemError } from "@/lib/logging/error-log";
 import { StudentAccountError, studentAccountErrorResponse, updateStudentAccountEmail } from "@/lib/server/studentAccountService";
+import { removeRegistrationAttemptByEmail } from "@/lib/server/studentRegistrationAttemptService";
+import {
+  STUDENT_COMMERCIAL_RECORDS_MESSAGE,
+  STUDENT_HISTORY_CHECKS,
+  countStudentCommercialRecords,
+  countStudentRows,
+  resolveStudentDeletionTarget,
+} from "@/lib/server/studentDeletion";
 
 const STATUS_LABELS: Record<string, string> = {
   pending: "Em análise",
@@ -250,20 +258,6 @@ export async function PATCH(
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Tabelas com vínculo acadêmico/histórico que impedem a exclusão definitiva.
-// student_activity_log e simulado_result_change_logs (CASCADE) são metadados da
-// própria conta; simulado_answers depende de simulado_attempts.
-const HISTORY_CHECKS: Array<{ type: string; table: string }> = [
-  { type: "jornadas", table: "student_jornadas" },
-  { type: "tentativas", table: "simulado_attempts" },
-  { type: "resultados", table: "simulado_results" },
-  { type: "avaliacoes", table: "simulado_feedbacks" },
-  { type: "anotacoes", table: "student_simulado_notes" },
-  { type: "topcoins", table: "topcoin_earnings" },
-  { type: "tentativas_legado", table: "attempts" },
-  { type: "simulados_legado", table: "student_simulados" },
-];
-
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -280,72 +274,95 @@ export async function DELETE(
 
     const supabase = createSupabaseAdminClient();
 
-    const { data: student } = await supabase
-      .from("students")
-      .select("id, name, email")
-      .eq("id", id)
-      .maybeSingle();
-
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("id, role")
-      .eq("id", id)
-      .maybeSingle();
-
-    const { data: authLookup } = await supabase.auth.admin.getUserById(id);
-    const authUser = authLookup?.user ?? null;
-
-    if (!student && !profile && !authUser) {
-      return NextResponse.json({ ok: false, message: "Aluno não encontrado." }, { status: 404 });
+    const resolved = await resolveStudentDeletionTarget(supabase, id);
+    if (!resolved.ok) {
+      return NextResponse.json({ ok: false, message: resolved.message }, { status: resolved.status });
     }
+    const { mode, student, profile, authUser, email: studentEmail } = resolved.target;
 
-    if (profile && profile.role !== "student") {
+    const { dependencies, failedTable } = await countStudentRows(supabase, id, STUDENT_HISTORY_CHECKS);
+    if (failedTable) {
+      await logSystemError({
+        request,
+        source: "student_delete_api",
+        actorType: "admin",
+        errorMessage: `Falha ao verificar vínculos em ${failedTable}`,
+        safeDetails: { studentId: id },
+        severity: "error",
+      });
       return NextResponse.json(
-        { ok: false, message: "Somente contas de aluno podem ser excluídas definitivamente." },
-        { status: 403 }
+        { ok: false, message: "Não foi possível verificar os vínculos do aluno. Nada foi excluído." },
+        { status: 500 }
       );
     }
 
-    const dependencies: Array<{ type: string; count: number }> = [];
-    for (const check of HISTORY_CHECKS) {
-      const { count, error } = await supabase
-        .from(check.table)
-        .select("id", { count: "exact", head: true })
-        .eq("student_id", id);
-
-      if (error) {
-        await logSystemError({
-          request,
-          source: "student_delete_api",
-          actorType: "admin",
-          errorMessage: `Falha ao verificar vínculos em ${check.table}: ${error.message}`,
-          safeDetails: { studentId: id },
-          severity: "error",
-        });
-        return NextResponse.json(
-          { ok: false, message: "Não foi possível verificar os vínculos do aluno. Nada foi excluído." },
-          { status: 500 }
-        );
-      }
-
-      if ((count ?? 0) > 0) {
-        dependencies.push({ type: check.type, count: count ?? 0 });
-      }
-    }
-
+    // Primeiro nível: histórico detectado → a UI oferece a confirmação
+    // reforçada (POST .../hard-delete). Esta rota nunca apaga histórico.
     if (dependencies.length > 0) {
       return NextResponse.json(
         {
           ok: false,
           code: "STUDENT_HAS_HISTORY",
-          message: "Este aluno possui histórico e não pode ser excluído definitivamente. Desative a conta para preservar os dados.",
+          message: "Este aluno possui histórico. A exclusão simples foi bloqueada; desative a conta ou use a exclusão total com confirmação reforçada.",
           dependencies,
         },
         { status: 409 }
       );
     }
 
-    const studentEmail = (student?.email || authUser?.email || "").trim().toLowerCase() || null;
+    const commercialRecords = await countStudentCommercialRecords(supabase, id);
+    if (commercialRecords === null) {
+      return NextResponse.json(
+        { ok: false, message: "Não foi possível verificar os vínculos comerciais do aluno. Nada foi excluído." },
+        { status: 500 }
+      );
+    }
+    if (commercialRecords > 0) {
+      return NextResponse.json(
+        { ok: false, code: "STUDENT_HAS_COMMERCIAL_RECORDS", message: STUDENT_COMMERCIAL_RECORDS_MESSAGE },
+        { status: 409 }
+      );
+    }
+
+    if (mode === "student_condition_only") {
+      // Identidade profissional compartilhada (ex.: professor também aluno):
+      // remove só a condição de aluno; Auth, profiles e professors permanecem.
+      const { error: participantsError } = await supabase
+        .from("simulado_event_participants")
+        .delete()
+        .eq("student_id", id)
+        .is("representative_attempt_id", null);
+      const { error: studentDeleteError } = participantsError
+        ? { error: participantsError }
+        : await supabase.from("students").delete().eq("id", id);
+      const { data: studentCheck } = await supabase.from("students").select("id").eq("id", id).maybeSingle();
+      if (studentDeleteError || studentCheck) {
+        await logSystemError({
+          request,
+          source: "student_delete_api",
+          actorType: "admin",
+          errorMessage: `Falha ao remover a condição de aluno: ${studentDeleteError?.message || "registro remanescente"}`,
+          safeDetails: { studentId: id, mode },
+          severity: "error",
+        });
+        return NextResponse.json(
+          { ok: false, message: "Não foi possível remover a condição de aluno. A conta profissional não foi alterada." },
+          { status: 500 }
+        );
+      }
+
+      await logActivity({
+        request,
+        actorType: "admin",
+        actorName: "Admin",
+        action: "student_deleted",
+        entityType: "student",
+        entityId: id,
+        metadata: { email: studentEmail, name: student?.name ?? null, mode },
+      });
+
+      return NextResponse.json({ ok: true, mode, message: "Condição de aluno removida. A conta profissional foi preservada." });
+    }
 
     // 1. Registros temporários de confirmação (por user_id e por e-mail).
     const { error: confirmByUserError } = await supabase
@@ -365,6 +382,7 @@ export async function DELETE(
       // não têm valor de auditoria e, se deixadas, ocupariam o índice único parcial
       // (event_id, lower(email)) até expirar (24h), atrasando um recadastro legítimo.
       await supabase.from("simulado_event_join_intents").delete().eq("email", studentEmail).is("consumed_at", null);
+      await removeRegistrationAttemptByEmail(supabase, studentEmail);
     }
 
     // 1b. Participações em Evento sem tentativa real. simulado_event_participants.student_id
@@ -478,7 +496,7 @@ export async function DELETE(
       metadata: { email: studentEmail, name: student?.name ?? null },
     });
 
-    return NextResponse.json({ ok: true, message: "Aluno excluído definitivamente." });
+    return NextResponse.json({ ok: true, mode, message: "Aluno excluído definitivamente." });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Erro inesperado.";
     await logSystemError({

@@ -54,6 +54,12 @@ import PremiumLoadingOverlay from "@/app/components/ui/PremiumLoadingOverlay";
 import PremiumModal from "@/app/components/ui/PremiumModal";
 import SearchableSelect from "@/app/components/ui/SearchableSelect";
 import { adminFetch } from "@/lib/supabase/adminFetch";
+import {
+  STUDENT_DELETION_TIMEOUT_MESSAGE,
+  StudentDeletionTimeoutError,
+  requestStudentDeletion,
+  studentDeletionErrorMessage,
+} from "./studentDeletionRequest";
 import { formatCpf } from "@/lib/utils/cpf";
 import { eventStatusLabel } from "@/lib/ui/eventStatus";
 import type { ActivityLog, AvailableEvent, AvailableJornada, StudentDetail, StudentEmailHistoryItem, StudentEventParticipation, StudentJornada, StudentJornadaScheduleItem, StudentSystemActivity, StudentUsageSession } from "./page";
@@ -1550,6 +1556,7 @@ export default function AlunoAdminDetalheClient({
   const [hardDeleteConfirmText, setHardDeleteConfirmText] = useState("");
   const [hardDeleting, setHardDeleting] = useState(false);
   const [hardDeleteError, setHardDeleteError] = useState<string | null>(null);
+  const hardDeletePasswordRef = useRef<HTMLInputElement>(null);
   const [approveModal, setApproveModal] = useState(false);
   const [approving, setApproving] = useState(false);
   const [reactivateModal, setReactivateModal] = useState(false);
@@ -1802,54 +1809,58 @@ export default function AlunoAdminDetalheClient({
     setDeleteError(null);
     setDeleteDependencies(null);
     try {
-      const res = await adminFetch(`/api/admin/students/${student.id}`, { method: "DELETE" });
-      const data = (await res.json()) as {
-        ok: boolean;
-        message: string;
-        code?: string;
-        dependencies?: Array<{ type: string; count: number }>;
-      };
-      if (!data.ok) {
-        if (data.code === "STUDENT_HAS_HISTORY") {
+      const { status, data } = await requestStudentDeletion(`/api/admin/students/${student.id}`, { method: "DELETE" });
+      if (!data?.ok) {
+        if (data?.code === "STUDENT_HAS_HISTORY") {
           setDeleteDependencies(data.dependencies || []);
         } else {
-          setDeleteError(data.message || "Não foi possível excluir o aluno.");
+          setDeleteError(data?.message || studentDeletionErrorMessage(status));
         }
         return;
       }
       setDeleteModal(false);
       router.push("/admin/alunos");
       router.refresh();
-    } catch {
-      setDeleteError("Erro inesperado ao excluir o aluno. Tente novamente.");
+    } catch (error) {
+      setDeleteError(error instanceof StudentDeletionTimeoutError ? STUDENT_DELETION_TIMEOUT_MESSAGE : "Erro inesperado ao excluir o aluno. Tente novamente.");
     } finally {
       setDeleting(false);
     }
   }
 
   async function handleHardDelete() {
-    if (hardDeleteConfirmText.trim() !== "EXCLUIR" || !hardDeletePassword || hardDeleting) return;
+    if (hardDeleting) return;
+    if (hardDeleteConfirmText.trim() !== "EXCLUIR") {
+      setHardDeleteError("Digite EXCLUIR para confirmar a exclusão definitiva.");
+      return;
+    }
+    // Senha preenchida pelo gerenciador do navegador pode aparecer no campo sem
+    // disparar onChange; o valor real do input é a fonte de verdade no envio.
+    const password = hardDeletePasswordRef.current?.value || hardDeletePassword;
+    if (!password) {
+      setHardDeleteError("Informe sua senha de administrador para confirmar.");
+      return;
+    }
     setHardDeleting(true);
     setHardDeleteError(null);
     try {
-      const res = await adminFetch(`/api/admin/students/${student.id}/hard-delete`, {
+      const { status, data } = await requestStudentDeletion(`/api/admin/students/${student.id}/hard-delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: hardDeletePassword, confirmation: hardDeleteConfirmText.trim() }),
+        body: JSON.stringify({ password, confirmation: hardDeleteConfirmText.trim() }),
       });
-      const data = (await res.json()) as { ok: boolean; message: string };
-      setHardDeletePassword("");
-      if (!data.ok) {
-        setHardDeleteError(data.message || "Não foi possível excluir o aluno definitivamente.");
+      if (!data?.ok) {
+        setHardDeleteError(data?.message || studentDeletionErrorMessage(status));
         return;
       }
       setHardDeleteModal(false);
       router.push("/admin/alunos");
       router.refresh();
-    } catch {
-      setHardDeletePassword("");
-      setHardDeleteError("Erro inesperado ao excluir o aluno definitivamente. Tente novamente.");
+    } catch (error) {
+      setHardDeleteError(error instanceof StudentDeletionTimeoutError ? STUDENT_DELETION_TIMEOUT_MESSAGE : "Erro inesperado ao excluir o aluno definitivamente. Tente novamente.");
     } finally {
+      setHardDeletePassword("");
+      if (hardDeletePasswordRef.current) hardDeletePasswordRef.current.value = "";
       setHardDeleting(false);
     }
   }
@@ -2962,6 +2973,7 @@ export default function AlunoAdminDetalheClient({
               </label>
               <input
                 id="hard-delete-password-input"
+                ref={hardDeletePasswordRef}
                 type="password"
                 value={hardDeletePassword}
                 onChange={(event) => setHardDeletePassword(event.target.value)}
@@ -2997,7 +3009,7 @@ export default function AlunoAdminDetalheClient({
                 full
                 icon={<Trash2 size={15} />}
                 onClick={handleHardDelete}
-                disabled={hardDeleting || hardDeleteConfirmText.trim() !== "EXCLUIR" || !hardDeletePassword}
+                disabled={hardDeleting || hardDeleteConfirmText.trim() !== "EXCLUIR"}
               >
                 {hardDeleting ? "Excluindo…" : "Excluir definitivamente"}
               </PremiumButton>

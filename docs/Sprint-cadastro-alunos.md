@@ -1,5 +1,19 @@
 # Sprint Cadastro de Alunos — Central de Tentativas Incompletas
 
+## 23/12/2026 — Exclusão definitiva de aluno: regra vigente
+
+A regra de produto confirmada é: **o Admin pode excluir definitivamente um aluno mesmo quando ele possui histórico, desde que passe pela confirmação reforçada de exclusão total.** A exclusão remove os dados operacionais do aluno e preserva somente o que a política manda preservar. Detalhamento técnico em `docs/INDICE_FUNCOES_SISTEMA.md`, seção 10.–1. A regra fica centralizada em `lib/server/studentDeletion.ts`.
+
+- **Dois níveis.** (1) `DELETE /api/admin/students/[id]` exclui quem não tem histórico e, com histórico, devolve 409 `STUDENT_HAS_HISTORY` com o inventário, sem alterar nada. (2) A partir do 409, a UI oferece "Excluir aluno e todo o histórico" (`POST .../hard-delete`): senha do Admin validada no servidor (`verifyAdminPassword`) e `EXCLUIR`.
+- **Desativar ≠ excluir.** Desativar continua reversível e preserva conta, histórico, Jornadas, tentativas e resultados, permitindo reativação.
+- **Reset total de aluno de teste.** A exclusão definitiva pode ser usada como reset total de um aluno puro de teste, removendo sua conta operacional e seus dados acadêmicos pessoais para permitir novo cadastro posterior com o mesmo e-mail. O novo cadastro percorre de novo código, confirmação, primeiro acesso, Jornada e os e-mails normais, sem mecanismo especial: os resíduos bloqueadores foram removidos (coberto por `tests/student-hard-delete.spec.ts`, "e-mail reutilizável"). Registros comerciais Hotmart permanecem protegidos e podem impedir o reset total; usar preferencialmente contas de teste sem vínculo Hotmart.
+- **Professor também aluno.** "Excluir aluno" nunca destrói a identidade profissional compartilhada. Quando `profiles.role` não é `student`/`admin`, ou há registro em `professors`, remove somente o histórico acadêmico e `students`; Auth, `profiles` e `professors` permanecem. Isso aplica literalmente a regra desta Sprint: "a existência de `public.students` representa a condição de aluno".
+- **Admin** nunca é excluído por este fluxo (403).
+- **Aluno puro.** Remove histórico, Auth, `profiles`, `students`, confirmações e tentativa de cadastro do e-mail e intents de Evento não consumidas. O e-mail fica reutilizável para novo cadastro.
+- **Preservados:** logs de auditoria/segurança (`security_event_logs`, `system_activity_logs`, `system_error_logs`, `user_sessions`, `admin_audit_logs`), intents consumidas e entidades compartilhadas (Jornadas, Simulados, questões, Eventos). Registros comerciais Hotmart também são preservados e, enquanto existirem, **bloqueiam** a exclusão com 409 `STUDENT_HAS_COMMERCIAL_RECORDS`. Excluir alunos com Hotmart exige decisão de produto/jurídica (anonimização ou mudança de FK por migration).
+- **Causa do travamento reportado:** a requisição de exclusão total nunca chegou ao servidor (logs Supabase). O modal travava no cliente: botão final desabilitado em silêncio quando a senha preenchida pelo navegador não chegava ao estado React, e chamada sem tempo limite com Cancelar/X bloqueados. Corrigido em `app/admin/alunos/[id]/page-client.tsx` + `studentDeletionRequest.ts`.
+- **Testes:** `tests/student-hard-delete.spec.ts`.
+
 ## 10/09/2026 — Professor também pode ser aluno (identidade compartilhada)
 
 ### Caso real que revelou o problema
@@ -62,7 +76,7 @@ Sem alteração na etapa 1 do Evento (`POST /api/events/[slug]/route.ts`, já in
 
 - `profiles.is_active = false` continua bloqueando o login por completo — identidades profissionais desativadas não conseguem usar este novo fluxo até reativação administrativa ou decisão arquitetural própria sobre o significado de `is_active`.
 - Extensão para `profiles.role = "admin"` avaliada e não ativada — decisão de produto separada.
-- Telas administrativas de gestão de aluno (`/alunos/[id]`, aprovar, hard-delete) continuam exigindo `profiles.role === "student"` — não foram alteradas nesta Sprint; um admin não consegue gerenciar o lado "aluno" de um professor+aluno por essas telas específicas ainda.
+- Telas administrativas de gestão de aluno (`/alunos/[id]`, aprovar) continuam exigindo `profiles.role === "student"` — não foram alteradas nesta Sprint (a exclusão foi revista em 23/12/2026: remove só a condição de aluno e preserva a identidade profissional, ver seção do topo); um admin não consegue gerenciar o lado "aluno" de um professor+aluno por essas telas específicas ainda.
 - `lib/auth/passwordRecoveryPolicy.ts` (recuperação self-service) também exige `profiles.role === "student"` — não avaliado nem alterado nesta Sprint; a recuperação de senha da identidade profissional (já existente, independente desta Sprint) continua funcionando normalmente.
 - Tentativa de cadastro residual pode aparecer temporariamente na Central antes da conversão (ver seção acima) — limpa automaticamente após a conversão, não antes.
 
