@@ -1522,3 +1522,12 @@ Validacoes executadas na Fase C: `npx tsc --noEmit` PASS; `npm run build` PASS; 
 **Correção — aproveitamento máximo da altura do Vertical (20/10/2026):** a reserva inferior de 380 px (presumida para os controles do Instagram) e 44 px ociosos sob a logomarca limitavam a leitura a 1150 px. Agora a zona é topo 230 (24 px abaixo da logomarca, que não mudou), base 96 e laterais 96, e a leitura passou a 1454 px. O ajuste tipográfico ficou igual e reduz menos: cerca de 50 palavras ficam no layout original e cinco alternativas extensas cabem sem rolagem. A calibração da seção anterior (1150 px) está superada. Contrapartida: no post publicado, a interface do Reels pode sobrepor a parte inferior.
 
 **Encerramento (20/10/2026):** suíte local completa 949/949, spec do Modo Apresentação 35/35, TypeScript, build, ESLint sem diagnóstico novo e `git diff --check` aprovados. Nenhuma migration criada ou alterada. Commit único e push para `origin/main`. Validação apenas local; a homologação visual autenticada (popup com sessão admin, OBS/vMix e Instagram) continua pendente.
+
+## 28/12/2026 - Contagem de saídas da tela e disponibilidade da Coruja no feedback
+
+- **Uma saída, uma ocorrência:** `visibilitychange` com a página oculta cancela a tolerância de `blur` e registra uma vez; `blur` isolado só registra após 10 s contínuos; `focus` cancela. Após o registro, a tela de aviso remove os listeners até o aluno continuar. No servidor, `violation_number` torna a repetição idempotente. Nada disso foi alterado.
+- **Contadores:** `record_student_attempt_focus` incrementa `focus_violation_count` (oficial) e `tab_switch_count` juntos. São a mesma ocorrência e não podem ser somados; a soma existia somente na aba Comportamento do resultado.
+- **Coruja:** a disponibilidade de uma tentativa é a do seu `settings_snapshot`, na execução e no feedback.
+- **Pendência técnica para Sprint futura:** a rota antiga `POST /api/student/simulados/[id]/attempts/[attemptId]` ainda registra violação sem idempotência. Nenhuma tela a chama; por decisão do proprietário, não foi removida nem modificada.
+- **Sem impacto em banco:** nenhuma migration e nenhum dado alterado.
+- Detalhes, diagnóstico e testes: `docs/Sprint-resultados.md`, 28/12/2026.

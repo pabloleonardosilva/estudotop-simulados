@@ -1930,6 +1930,8 @@ Novo filtro `Tópico`, posicionado imediatamente após `Assunto` na barra de fil
 
 - Resultado deve mostrar resposta do aluno e gabarito conforme configuração.
 - PDF deve continuar refletindo acertos, erros, brancos e comentários.
+- **Ajuda da Coruja (2026-12-28):** `wasOwlHelpAvailable()` em `resultado/route.ts` define a disponibilidade pela tentativa: uso registrado, depois `settings_snapshot.owl_help_enabled`, depois o Simulado (somente quando o snapshot não tem o campo). Alimenta `behavior_metrics.owl_help_enabled` e `simulado.owl_help_enabled`.
+- **Saídas da tela (2026-12-28):** `ResultBehavior` usa somente `focus_violation_count`. `tab_switch_count` registra a mesma ocorrência e não pode ser somado. Duas ou mais saídas = foco comprometido. Testes: `tests/result-feedback-integrity.spec.ts`.
 
 **Regra de duas camadas (2026-07-16):**
 

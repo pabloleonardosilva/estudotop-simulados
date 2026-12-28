@@ -1018,3 +1018,7 @@ Só comunicação; nenhuma regra de liberação, cronograma, tentativa, resultad
   - revisão manual da mensagem de boas-vindas da "Missão Distintivo" (descreve só a regra progressiva);
   - fragilidades da liberação manual;
   - e-mail consolidado para liberações simultâneas.
+
+## 28/12/2026 - Feedback usa a Ajuda da Coruja efetiva da tentativa
+
+O resultado do aluno passou a ler a disponibilidade da Coruja no `settings_snapshot` da tentativa, que já congela o padrão da Jornada ou a exceção do vínculo. Antes consultava somente o Simulado. Precedência e configurações não mudaram; sem migration. Detalhes: `docs/Sprint-resultados.md`, 28/12/2026.

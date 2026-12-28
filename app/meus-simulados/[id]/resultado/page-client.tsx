@@ -1101,7 +1101,9 @@ function ResultBehavior({ result, metrics, timeSpent, avgTime }: { result: Resul
   if (!result) return <EmptyState text="O comportamento desta tentativa ainda não está disponível." />;
 
   const totalQuestions = Math.max(1, Number(result.total_questions || 0));
-  const screenExits = Number(metrics?.tab_switch_count || 0) + Number(metrics?.focus_violation_count || 0);
+  // focus_violation_count é a contagem oficial. tab_switch_count é incrementado
+  // na mesma ocorrência (record_student_attempt_focus): somar os dois duplica.
+  const screenExits = Number(metrics?.focus_violation_count || 0);
   const inactivityEvents = Number(metrics?.inactivity_event_count || 0);
   const focusEvents = screenExits + inactivityEvents;
   const answerChanges = Number(metrics?.total_answer_changes || 0);
@@ -1112,8 +1114,9 @@ function ResultBehavior({ result, metrics, timeSpent, avgTime }: { result: Resul
   const owlUsed = Number(metrics?.owl_help_used_count || 0);
   const blankPercent = (Number(result.blank_count || 0) / totalQuestions) * 100;
 
-  const focusLabel = focusEvents === 0 ? "Foco excelente" : focusEvents <= 2 ? "Foco aceitável" : "Foco comprometido";
-  const focusTone = focusEvents === 0 ? "emerald" : focusEvents <= 2 ? "amber" : "red";
+  const compromisedFocus = screenExits >= 2 || focusEvents > 2;
+  const focusLabel = focusEvents === 0 ? "Foco excelente" : compromisedFocus ? "Foco comprometido" : "Foco aceitável";
+  const focusTone = focusEvents === 0 ? "emerald" : compromisedFocus ? "red" : "amber";
   const decisionLabel = decisionIndex <= 1 ? "Decisão firme" : decisionIndex <= 3 ? "Atenção" : "Hesitação";
   const decisionTone = decisionIndex <= 1 ? "emerald" : decisionIndex <= 3 ? "amber" : "red";
   const scissorsTone = scissorsPercent < 40 ? "amber" : "emerald";

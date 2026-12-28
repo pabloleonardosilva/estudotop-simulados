@@ -1,5 +1,18 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 28/12/2026 — Integridade do feedback: Ajuda da Coruja e saídas da tela (sem migration; commit e push em `main` autorizados, com deploy automático da Vercel)
+
+- **Base:** `main` em `636d4a4`, worktree limpa.
+- **Coruja:** o feedback consultava o Simulado em vez da configuração efetiva da tentativa. Agora usa o `settings_snapshot`.
+- **Saídas da tela:** a aba Comportamento somava dois contadores da mesma ocorrência. A contagem oficial é `focus_violation_count`. O mecanismo antifraude permanece intacto.
+- **Histórico:** 15 tentativas com informação incorreta sobre a Coruja e 66 com saídas em dobro passam a aparecer corretas, sem alteração dos registros.
+- **Arquivos:** `app/api/student/simulados/[id]/resultado/route.ts`, `app/meus-simulados/[id]/resultado/page-client.tsx`, `tests/result-feedback-integrity.spec.ts` (novo).
+- **Validação:** `npx tsc --noEmit` e `npm run build` aprovados; ESLint sem erros nos arquivos alterados. Spec nova 70/70 (35 casos em Chrome e Edge). Suíte local no Chrome: 1228 aprovados, 2 desativados e 5 falhas. Quatro se repetem no HEAD limpo (`jornada-release-modes` 611 e 644, `print-slide-copy` T14, `question-presentation-mode` F8); a quinta é a auditoria de `git status` de `question-presentation-mode` (1664), que só passa sem alterações pendentes. Specs que exigem banco de testes não foram executados.
+- **Rollback:** restaurar na Vercel o deployment de `636d4a4` ou reverter o commit; não envolve banco.
+- **Decisões:** as 11 tentativas de 17/07/2026 sem registro da Coruja não serão alteradas (limitação documentada).
+- **Pendências:** homologação com aluno autenticado; testes físicos de ALT+TAB, troca de guia e minimização; em Sprint futura, tratar a rota antiga `POST /api/student/simulados/[id]/attempts/[attemptId]`.
+- **Detalhes:** `docs/Sprint-resultados.md`, 28/12/2026.
+
 ## 23/12/2026 — Correção da exclusão definitiva e reset total de aluno (sem migration; commit e push em `main` autorizados; sem deploy manual)
 
 - **Finalidade:** a exclusão definitiva pode ser usada como reset total de um aluno puro de teste, removendo sua conta operacional e seus dados acadêmicos pessoais para permitir novo cadastro posterior com o mesmo e-mail (e novamente os e-mails normais de cadastro/onboarding). A desativação continua sendo a ação correta quando se deseja preservar conta e histórico. Registros comerciais Hotmart permanecem protegidos e podem impedir o reset total. Identidades com papel profissional compartilhado não têm Auth/Profile removidos ao excluir somente a condição de aluno.

@@ -3053,3 +3053,7 @@ Evento ganha feedback_mode, navigation_override, owl_help_enabled e owl_help_lim
 ## 08/10/2026 - Configuracoes contextuais em producao (banco)
 
 A migration da Fase B foi executada pelo proprietario e verificada por leitura: 5 Eventos com `feedback_mode = final_only`, sem excecao de navegacao e Coruja igual ao Simulado de origem (1 habilitado com limite 1, 4 desabilitados). Reset preservando `result_released_at` e preservacao da tentativa oficial (secao 110) seguem o codigo publicado neste ciclo. Registro: `docs/status-atual.md` (08/10/2026).
+
+## 28/12/2026 - Feedback usa a Ajuda da Coruja efetiva da tentativa
+
+O resultado do aluno passou a ler a disponibilidade da Coruja no `settings_snapshot` da tentativa, que já congela a configuração do Evento. Antes consultava somente o Simulado. Precedência e configurações não mudaram; sem migration. Detalhes: `docs/Sprint-resultados.md`, 28/12/2026.

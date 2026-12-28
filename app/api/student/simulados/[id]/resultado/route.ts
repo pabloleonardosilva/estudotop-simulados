@@ -31,6 +31,7 @@ type AttemptSummary = {
   inactivity_event_count: number | null;
   scissors_used_question_ids: string[] | null;
   owl_help_used_count: number | null;
+  settings_snapshot: Record<string, unknown> | null;
   event_participant_id: string | null;
   student_jornada_simulado_id: string | null;
   attempt_context: string;
@@ -47,6 +48,15 @@ type QuestionDetail = {
   subjects: { id: string; name: string; disciplines: { id: string; name: string } | null } | null;
   exam_boards: { id: string; name: string } | null;
 };
+
+// Mesma precedência de consume_student_owl_help (execução): vale o snapshot da
+// tentativa e, só quando ele não tem o campo (tentativas anteriores a
+// 18/07/2026), o Simulado. Uso registrado comprova que o recurso estava disponível.
+function wasOwlHelpAvailable(attempt: AttemptSummary, simuladoEnabled: boolean | null) {
+  if (Number(attempt.owl_help_used_count || 0) > 0) return true;
+  const frozen = attempt.settings_snapshot?.owl_help_enabled;
+  return typeof frozen === "boolean" ? frozen : Boolean(simuladoEnabled);
+}
 
 type DirectTopicGroup = { discipline: string; topics: string[] };
 
@@ -147,7 +157,7 @@ export async function GET(
     .maybeSingle();
 
   const attemptColumns =
-    "id, simulado_id, status, time_spent_seconds, submitted_at, disqualified_at, disqualification_reason, tab_switch_count, focus_violation_count, inactivity_event_count, scissors_used_question_ids, owl_help_used_count, event_participant_id, student_jornada_simulado_id, attempt_context";
+    "id, simulado_id, status, time_spent_seconds, submitted_at, disqualified_at, disqualification_reason, tab_switch_count, focus_violation_count, inactivity_event_count, scissors_used_question_ids, owl_help_used_count, settings_snapshot, event_participant_id, student_jornada_simulado_id, attempt_context";
 
   let attempt: AttemptSummary | null = null;
 
@@ -382,6 +392,7 @@ export async function GET(
   }
 
   const showAnswerKey = true;
+  const owlHelpAvailable = wasOwlHelpAvailable(attempt, simulado.owl_help_enabled);
 
   const gabarito = showAnswerKey
     ? sqRows.map((row) => {
@@ -461,7 +472,7 @@ export async function GET(
       show_answer_key_on_finish: showAnswerKey,
       show_teacher_comment: simulado.show_teacher_comment,
       correction_video_url: simulado.correction_video_url,
-      owl_help_enabled: Boolean(simulado.owl_help_enabled),
+      owl_help_enabled: owlHelpAvailable,
     },
     attempt: {
       id: attempt.id,
@@ -481,7 +492,7 @@ export async function GET(
       scissors_usage_percent: result?.total_questions && Array.isArray(attempt.scissors_used_question_ids)
         ? Math.round((attempt.scissors_used_question_ids.length / Number(result.total_questions || 1)) * 10000) / 100
         : 0,
-      owl_help_enabled: Boolean(simulado.owl_help_enabled),
+      owl_help_enabled: owlHelpAvailable,
       owl_help_used_count: Number(attempt.owl_help_used_count || 0),
     },
     result: result

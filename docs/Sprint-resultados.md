@@ -669,12 +669,12 @@ URL pública esperada no Next.js:
 A aba exibe quatro dimensões comportamentais:
 
 1. **Foco**
-   - Usa saídas de tela (`tab_switch_count` + `focus_violation_count`).
+   - Usa saídas de tela (`focus_violation_count`, contagem oficial; nunca somar `tab_switch_count`, que registra a mesma ocorrência).
    - Usa períodos de inatividade acima de 60 segundos (`inactivity_event_count`).
    - Classificação:
      - 0 evento: foco excelente;
      - 1 a 2 eventos: foco aceitável;
-     - acima de 2 eventos: foco comprometido.
+     - 2 ou mais saídas de tela (seção 6.1) ou acima de 2 eventos: foco comprometido.
 
 2. **Decisão**
    - Usa total de trocas de resposta (`simulado_answers.changed_count`).
@@ -691,9 +691,9 @@ A aba exibe quatro dimensões comportamentais:
 
 4. **Ajuda da Coruja**
    - A aba sempre informa a disponibilidade do recurso.
-   - Quando o recurso estiver liberado no simulado (`owl_help_enabled`), mostra se o aluno utilizou ou não a ajuda.
+   - Quando o recurso estava liberado naquela tentativa (`simulado_attempts.settings_snapshot.owl_help_enabled`), mostra se o aluno utilizou ou não a ajuda.
    - Usa `owl_help_used_count` da tentativa.
-   - Quando o recurso não estiver liberado, informa que a ajuda da Coruja não estava disponível naquele simulado.
+   - Quando o recurso não estava liberado na tentativa, informa que a ajuda da Coruja não estava disponível naquele simulado.
 
 5. **Tempo médio por questão**
    - Exibe o tempo total da tentativa.
@@ -1152,3 +1152,32 @@ O usuário autorizou um único commit e push para `origin/main`, com verificaç�
 ## 02/10/2026 - Autorizacao contextual de resultados (local)
 
 Gabarito e revisao seguem autorizacao do resultado, inclusive historicos antes ocultos. Jornadas possuem marcador definitivo por tentativa; Eventos preservam result_released_at do participante. APIs, dashboard, resumos, notificacoes e extrato de TopCoins filtram resultados bloqueados. Metadados de reprocessamento permanecem para auditoria, com exposicao ao aluno controlada. Feedback imediato entrega correcao somente apos confirmar a questao durante a execucao, sem liberar nota ou revisao apos concluir. PDF do aluno continua derivado do payload autorizado. Formula de scoring, anulacao e reprocessamento nao alteradas. TopCoins aguardam liberacao e usam upsert idempotente; nao houve estorno historico. Detalhes e pendencias: docs/Sprint-simulados.md, Fase B de 02/10/2026.
+
+## 28/12/2026 - Integridade do feedback: Ajuda da Coruja e saídas da tela (sem migration; commit, push em `main` e deploy automático autorizados)
+
+**Ajuda da Coruja — causa:** a execução usa a configuração efetiva congelada em `simulado_attempts.settings_snapshot` (Jornada com exceção por vínculo, ou Evento), mas `GET /api/student/simulados/[id]/resultado` lia `simulados.owl_help_enabled`. Com Jornada habilitada e Simulado desabilitado, o feedback dizia "não disponível" mesmo com ajuda usada.
+
+**Regra:** `wasOwlHelpAvailable()`, na própria rota, segue a precedência de `consume_student_owl_help`:
+
+1. uso registrado (`owl_help_used_count > 0`) comprova disponibilidade;
+2. senão, vale `settings_snapshot.owl_help_enabled`;
+3. só quando o campo não existe no snapshot, vale `simulados.owl_help_enabled`.
+
+Mudanças administrativas posteriores não alteram o feedback de tentativas com snapshot. O feedback exibe somente a quantidade usada, não o limite.
+
+**Saídas da tela — causa:** `record_student_attempt_focus` incrementa `focus_violation_count` e `tab_switch_count` na mesma ocorrência; a aba Comportamento somava os dois. Captura, API, banco, avisos e encerramento na terceira ocorrência estavam corretos. Agora a aba lê apenas `focus_violation_count`.
+
+**Classificação do foco:** com a soma, 2 saídas viravam 4 eventos e chegavam a "Foco comprometido" por acidente. A aba passou a aplicar explicitamente a regra da seção 6.1 (2 ou mais saídas = comprometido), coerente com o Parecer da Coruja. Uma saída mais uma inatividade passa de "comprometido" para "aceitável", pois são 2 eventos reais.
+
+**Diagnóstico de produção (somente SELECT, 28/12/2026, 266 tentativas):**
+
+- `tab_switch_count = focus_violation_count` em todas; 66 concluídas têm saídas e eram exibidas em dobro. Passam a mostrar a contagem correta sem alteração dos registros; nada a reconciliar;
+- 15 tentativas concluídas de Jornada (16/10 a 26/12/2026) tinham snapshot habilitado e Simulado desabilitado: 9 com uso e 6 sem uso. O feedback passa a ser correto sem alteração dos registros.
+
+**Limitação histórica:** 19 tentativas avulsas de 17/07/2026 são anteriores à gravação do campo no snapshot. Oito têm uso registrado. As outras 11 (10 concluídas) dependem do Simulado, hoje habilitado; se ele for desabilitado, o feedback delas mudará. Decisão definitiva do proprietário (28/12/2026): não alterar essas tentativas; a limitação permanece documentada.
+
+**Preservado:** o mecanismo antifraude não foi alterado. Nenhuma migration foi necessária e nenhum dado de produção foi modificado.
+
+**Arquivos:** `app/api/student/simulados/[id]/resultado/route.ts`, `app/meus-simulados/[id]/resultado/page-client.tsx`, `tests/result-feedback-integrity.spec.ts` (novo).
+
+**Testes:** 35 casos, executados em Chrome e Edge (70/70); contra o código anterior, 22 falham. Os eventos de foco são sintéticos: ALT+TAB físico, minimização real e homologação autenticada continuam pendentes. Validações gerais: `docs/status-atual.md`, 28/12/2026.
