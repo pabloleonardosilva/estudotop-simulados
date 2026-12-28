@@ -1839,6 +1839,7 @@ export default function AlunoAdminDetalheClient({
     const password = hardDeletePasswordRef.current?.value || hardDeletePassword;
     if (!password) {
       setHardDeleteError("Informe sua senha de administrador para confirmar.");
+      hardDeletePasswordRef.current?.focus();
       return;
     }
     setHardDeleting(true);
@@ -2961,21 +2962,16 @@ export default function AlunoAdminDetalheClient({
               <li>• Registros de auditoria e segurança do sistema (não pertencentes à conta) são preservados conforme a política de retenção.</li>
             </ul>
 
-            {hardDeleteError && (
-              <div className="mt-4 rounded-2xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
-                {hardDeleteError}
-              </div>
-            )}
-
             <div className="mt-5">
               <label htmlFor="hard-delete-password-input" className="text-xs font-semibold uppercase tracking-widest text-white/35">
                 Sua senha de administrador
               </label>
+              {/* Não controlado: um re-render (ex.: ao digitar EXCLUIR) reescreveria com
+                  o estado vazio a senha que o navegador preencheu sem disparar onChange. */}
               <input
                 id="hard-delete-password-input"
                 ref={hardDeletePasswordRef}
                 type="password"
-                value={hardDeletePassword}
                 onChange={(event) => setHardDeletePassword(event.target.value)}
                 disabled={hardDeleting}
                 placeholder="••••••••"
@@ -2999,6 +2995,12 @@ export default function AlunoAdminDetalheClient({
                 className="mt-2 w-full rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm text-white outline-none placeholder:text-white/20 focus:border-red-400/60 disabled:opacity-50"
               />
             </div>
+
+            {hardDeleteError && (
+              <div role="alert" className="mt-4 rounded-2xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-200">
+                {hardDeleteError}
+              </div>
+            )}
 
             <div className="mt-6 flex gap-3">
               <PremiumButton variant="secondary" full onClick={() => { setHardDeleteModal(false); setHardDeletePassword(""); }} disabled={hardDeleting}>
