@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BellRing, Loader2 } from "lucide-react";
+import { DEFAULT_REMINDER_WINDOW, isRecentlyReminded, lastReminders, type ReminderHistory, type ReminderWindow } from "@/lib/eventReminderHistory";
+import { BellRing, Loader2, Mail } from "lucide-react";
 import PremiumButton from "@/app/components/ui/PremiumButton";
 import PremiumModal from "@/app/components/ui/PremiumModal";
+import ReminderDialog, { ChannelCard, Counters } from "./ReminderDialog";
+import { RecentReminderFilter, type RecentFilter } from "./ReminderHistory";
 
 export type ReminderInfo = {
   can_send: boolean;
@@ -25,18 +28,34 @@ function formatLastSent(iso: string) {
 }
 
 export default function ReminderButton({
+  eventId,
   reminder,
   participantCount,
+  history,
   onSend,
+  onHistoryChange,
 }: {
+  eventId: string;
   reminder: ReminderInfo;
   participantCount: number;
-  onSend: () => Promise<{ ok: boolean; message: string }>;
+  history: ReminderHistory | null;
+  onSend: (recentWindow: ReminderWindow | null) => Promise<{ ok: boolean; message: string }>;
+  onHistoryChange: () => Promise<void>;
 }) {
+  const [choosing, setChoosing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [recent, setRecent] = useState<RecentFilter>({ enabled: true, window: DEFAULT_REMINDER_WINDOW });
+  const recentWindow = recent.enabled ? recent.window : null;
+  // Prévia dos totais; quem decide os destinatários é sempre o servidor.
+  const totals = useMemo(() => {
+    if (!history) return null;
+    const last = lastReminders(history.records, "email");
+    const excluded = history.email_eligible_ids.filter((id) => isRecentlyReminded(last.get(id)?.at, recentWindow, history.generated_at)).length;
+    return { registered: history.registered_count, eligible: history.email_eligible_ids.length, excluded, selected: history.email_eligible_ids.length - excluded };
+  }, [history, recentWindow]);
 
   const isCooldown = reminder.state === "cooldown";
   const isSendingInProgress = reminder.state === "sending";
@@ -57,7 +76,7 @@ export default function ReminderButton({
     setSending(true);
     setError("");
     try {
-      const result = await onSend();
+      const result = await onSend(recentWindow);
       if (result.ok) {
         setConfirming(false);
       } else {
@@ -71,7 +90,7 @@ export default function ReminderButton({
   const helperText = isSendingInProgress
     ? "Envio de lembrete em andamento..."
     : isCooldown
-      ? <>Novo lembrete disponível em <span className="tabular-nums text-slate-200">{remainingLabel}</span></>
+      ? <>Novo lembrete por e-mail disponível em <span className="tabular-nums text-slate-200">{remainingLabel}</span></>
       : null;
 
   return (
@@ -81,18 +100,28 @@ export default function ReminderButton({
           {helperText}
         </p>
       )}
-      <span title={isDisabled ? (isCooldown ? "Um lembrete foi enviado recentemente." : "Aguarde o envio atual terminar.") : undefined}>
-        <PremiumButton
-          variant="dark"
-          disabled={isDisabled}
-          onClick={() => { if (!isDisabled) setConfirming(true); }}
-          icon={<BellRing size={17} />}
-        >
-          Enviar lembrete agora
-        </PremiumButton>
-      </span>
+      <PremiumButton variant="dark" onClick={() => setChoosing(true)} icon={<BellRing size={17} />}>Enviar lembrete</PremiumButton>
       {reminder.last_sent_at && (
-        <p className="text-[11px] text-slate-500">Último lembrete: {formatLastSent(reminder.last_sent_at)}</p>
+        <p className="text-[11px] text-slate-500">Último lembrete por e-mail: {formatLastSent(reminder.last_sent_at)}</p>
+      )}
+
+      {choosing && (
+        <ReminderDialog
+          eventId={eventId}
+          onClose={() => setChoosing(false)}
+          onHistoryChange={onHistoryChange}
+          emailOption={
+            <ChannelCard
+              channel="email"
+              icon={<Mail size={28} />}
+              title="E-mail"
+              description="Envio pelo sistema de e-mails."
+              note={helperText}
+              disabled={isDisabled}
+              onClick={() => { setChoosing(false); if (!isDisabled) setConfirming(true); void onHistoryChange(); }}
+            />
+          }
+        />
       )}
 
       <PremiumModal
@@ -105,13 +134,18 @@ export default function ReminderButton({
         actions={
           <>
             <PremiumButton variant="dark" disabled={sending} onClick={() => { setConfirming(false); setError(""); }}>Cancelar</PremiumButton>
-            <PremiumButton variant="dark-primary" disabled={sending} onClick={() => void confirmSend()} icon={sending ? <Loader2 size={16} className="animate-spin" /> : <BellRing size={16} />}>
+            <PremiumButton variant="dark-primary" disabled={sending || totals?.selected === 0} onClick={() => void confirmSend()} icon={sending ? <Loader2 size={16} className="animate-spin" /> : <BellRing size={16} />}>
               {sending ? "Enviando..." : "Enviar lembrete"}
             </PremiumButton>
           </>
         }
       >
-        <p className="text-sm text-slate-300">Aproximadamente {participantCount} participante(s) elegível(is) receberão este lembrete por e-mail.</p>
+        <div className="et-event-email-reminder">
+        <RecentReminderFilter value={recent} onChange={setRecent} disabled={sending} />
+        {totals && <Counters items={[["info", "Inscritos", totals.registered], ["info", "Elegíveis", totals.eligible], ["warning", "Excluídos por lembrete recente", totals.excluded], ["success", "Destinatários selecionados", totals.selected]]} />}
+        {totals?.selected === 0 && <p role="status" className="et-event-dialog-notice" data-tone="warning">{totals.eligible ? "Todos os elegíveis já receberam lembrete por e-mail neste período. Para incluí-los novamente, desmarque a opção acima." : "Este Evento não possui participantes elegíveis para o lembrete."}</p>}
+        <p className="text-sm text-slate-300">Aproximadamente {totals?.selected ?? participantCount} participante(s) elegível(is) receberão este lembrete por e-mail.</p>
+        </div>
         {error && <p role="alert" className="mt-3 rounded-xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm font-semibold text-rose-300">{error}</p>}
       </PremiumModal>
     </div>

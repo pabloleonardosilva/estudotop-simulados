@@ -62,6 +62,25 @@ IP, user-agent, identificadores e rotas são dados técnicos vinculáveis a pess
 
 `POST /api/admin/students/[id]/hard-delete` registra `student_hard_deleted` em `system_activity_logs` (sucesso; desde 23/12/2026, com `mode` `full_identity`/`student_condition_only` e inventário `had_history[{type,count}]`, nunca a senha) e `admin.hard_delete_wrong_password` em `security_event_logs` (senha do Admin incorreta, HTTP 403). Falhas parciais vão para `system_error_logs` (source `student_hard_delete_api`) com a etapa/tabela. Os próprios logs de segurança/sistema/sessão do aluno excluído (`security_event_logs`, `system_activity_logs`, `system_error_logs`, `user_sessions`) **não são removidos** por essa operação — não possuem FK para `students`/`profiles` e permanecem sob a retenção de 180 dias já recomendada acima, referenciando um `actor_id` de conta já removida.
 
+## Contato individual com participantes de Evento (2026-12-30)
+
+`security_event_logs` recebe `event_contact_email_accepted`, `event_contact_email_failed` e `event_contact_whatsapp_opened`, com operador, papel, participante, Evento e canal. Assunto e mensagem **não** são gravados: o e-mail guarda apenas um hash para detectar repetição. `accepted` significa aceito pelo provedor, não entregue; `whatsapp_opened` significa que o link foi aberto, não que houve envio.
+
+A tabela foi escolhida porque `system_activity_logs.actor_type` não aceita professor. Os limites de envio leem esses registros: apagá-los reinicia a contagem de 24 h/1 h.
+
+## Lembretes de Evento por WhatsApp (2026-12-31)
+
+`security_event_logs` recebe `event_contact_whatsapp_opened` (conversa aberta), `event_reminder_whatsapp_confirmed` (envio confirmado pelo operador), `event_reminder_whatsapp_skipped` e `event_reminder_whatsapp_open_failed`. Em `metadata`: `event_id`, `student_id`, `operation_id`, `channel`, `outcome` e `source = "event_reminder"`, que separa o lembrete do contato individual. Telefone e mensagem **não** são gravados; nenhum registro indica entrega ou leitura.
+
+**Retenção:** esses registros são a fonte do histórico de lembretes por WhatsApp. Se forem apagados (por exemplo, ao aplicar os 180 dias recomendados), o participante volta a constar como não lembrado por esse canal.
+
+**Avaliação (31/12/2026):** o uso é compatível com a política atual: acesso só de Admin, sem telefone nem mensagem, e nenhuma rotina do projeto apaga esses registros. As janelas de 6, 24 e 48 horas cabem com folga em 180 dias. Limites:
+
+- "Desde o primeiro lembrete deste Evento" e a consulta do histórico só alcançam o período retido.
+- Cada registro inclui IP e user-agent do operador, dados que o histórico em si não precisa.
+- Os registros sobrevivem à exclusão definitiva do aluno, com o `student_id`, como os demais logs.
+- Antes de criar uma rotina de expurgo, decidir se esses eventos ficam de fora ou migram para tabela própria.
+
 ## Eventos deliberadamente não instrumentados
 
 - Cada resposta, clique, filtro ou navegação de interface.

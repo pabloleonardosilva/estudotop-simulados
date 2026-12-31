@@ -4,7 +4,11 @@ import { Resend } from "resend";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
 import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
-import { eventReminderPlainText, eventReminderTemplate } from "@/lib/email/studentRegistrationTemplates";
+import { eventReminderPlainText, eventReminderTemplate, eventReminderWhatsAppText } from "@/lib/email/studentRegistrationTemplates";
+import { planWhatsAppReminder, type ReminderStudent } from "@/lib/eventWhatsAppReminder";
+import { isRecentlyReminded, unconfirmedOpenings, type ReminderWindow } from "@/lib/eventReminderHistory";
+import { lastReminderAt, loadLastEmailReminders, loadReminderRecords } from "@/lib/server/eventReminderHistory";
+import { fetchAllPages } from "@/lib/server/supabasePagination";
 import { logSecurityEvent, logSystemError } from "@/app/lib/server/auditLogger";
 
 // Lembrete de Evento é exclusivamente manual (decisão de produto de
@@ -115,6 +119,43 @@ async function markFailed(supabase: SupabaseClient, reminderId: string, reason: 
   await supabase.from("simulado_event_reminders").update({ status: "failed", reason, completed_at: new Date().toISOString() }).eq("id", reminderId).eq("status", "sending");
 }
 
+const formatReminderDate = (value: string) => new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(new Date(value));
+
+// Dados do lembrete, iguais para os dois canais: só a apresentação muda.
+async function loadReminderContent(supabase: SupabaseClient, event: Pick<EventRow, "id" | "name" | "starts_at">, publicAppUrl: string) {
+  const { data: professorRows } = await supabase.from("simulado_event_professors").select("professors:professor_id(name)").eq("event_id", event.id);
+  const professorNames = (professorRows || []).map((row) => (row.professors as unknown as { name?: string } | null)?.name).filter((name): name is string => Boolean(name));
+  return { eventName: event.name, startsAtLabel: formatReminderDate(event.starts_at), professorNames, eventUrl: `${publicAppUrl}/meus-eventos/${event.id}` };
+}
+
+// Prepara o envio assistido por WhatsApp. Não envia, não grava e não usa o
+// cooldown do lote de e-mail.
+export async function loadWhatsAppReminder(supabase: SupabaseClient, event: EventRow) {
+  type ParticipantRow = { id: string; student_id: string; students: ReminderStudent | ReminderStudent[] | null };
+  const [content, rows] = await Promise.all([
+    loadReminderContent(supabase, event, getPublicAppUrl()),
+    fetchAllPages<ParticipantRow>((from, to) => supabase
+      .from("simulado_event_participants")
+      .select("id,student_id,students:student_id(name,email,phone,status)", { count: "exact" })
+      .eq("event_id", event.id).order("id", { ascending: true }).range(from, to) as unknown as PromiseLike<{ data: ParticipantRow[] | null; error: { message: string } | null; count: number | null }>),
+  ]);
+  const participants = rows.map(({ id, students }) => ({ id, student: (Array.isArray(students) ? students[0] : students) ?? null }));
+  const plan = planWhatsAppReminder(participants);
+  const records = await loadReminderRecords(supabase, event.id, rows);
+  const lastAt = lastReminderAt(records, "whatsapp");
+  const generatedAt = new Date().toISOString();
+  const names = new Map(participants.map(({ id, student }) => [id, student?.name?.trim() || "Participante sem nome"]));
+  return {
+    event_name: event.name,
+    template: eventReminderWhatsAppText({ ...content, endsAtLabel: formatReminderDate(event.ends_at) }),
+    ...plan,
+    registered_count: rows.length,
+    recipients: plan.recipients.map((recipient) => ({ ...recipient, last_reminder_at: lastAt(recipient.participant_id) })),
+    unconfirmed: unconfirmedOpenings(records, generatedAt).map((record) => ({ participant_id: record.participant_id, name: names.get(record.participant_id) as string, operation_id: record.operation_id as string, opened_at: record.at })),
+    generated_at: generatedAt,
+  };
+}
+
 // Envia um lote de lembrete manual para um Evento. Cooldown de 6h é global ao
 // Evento, contado a partir do último lote MANUAL bem-sucedido. A reserva
 // "sending" (índice único parcial) impede duplo clique, retry HTTP e duas
@@ -126,6 +167,7 @@ export async function sendEventReminderBatch(
   event: EventRow,
   triggeredBy: string,
   request?: Request,
+  recentWindow: ReminderWindow | null = null,
 ): Promise<SendResult> {
   const { excludeStudentIds } = await reconcileStaleSending(supabase, event.id);
 
@@ -174,12 +216,17 @@ export async function sendEventReminderBatch(
       return { ok: false, state: "error", message: "Não foi possível carregar os participantes." };
     }
 
+    // Filtro escolhido pelo Admin; o intervalo de 6 horas acima vale sempre.
+    const lastEmail = recentWindow ? await loadLastEmailReminders(supabase, event.id) : new Map<string, string>();
+    const startedAt = Date.now();
+
     type StudentRow = { id: string; name: string | null; email: string | null; status: string | null };
     const eligible = (participants || [])
       .map((row) => row.students as unknown as StudentRow | StudentRow[] | null)
       .map((student) => (Array.isArray(student) ? student[0] : student))
       .filter((student): student is StudentRow => Boolean(student && student.email && student.status === "active"))
-      .filter((student) => !excludeStudentIds.includes(student.id));
+      .filter((student) => !excludeStudentIds.includes(student.id))
+      .filter((student) => !isRecentlyReminded(lastEmail.get(student.id), recentWindow, startedAt));
 
     if (eligible.length === 0) {
       await markFailed(supabase, reminderId, "no_eligible_participants");
@@ -198,10 +245,7 @@ export async function sendEventReminderBatch(
       return { ok: false, state: "error", message: "URL pública não configurada." };
     }
 
-    const { data: professorRows } = await supabase.from("simulado_event_professors").select("professors:professor_id(name)").eq("event_id", event.id);
-    const professorNames = (professorRows || []).map((row) => (row.professors as unknown as { name?: string } | null)?.name).filter((name): name is string => Boolean(name));
-    const startsAtLabel = new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(new Date(event.starts_at));
-    const eventUrl = `${publicAppUrl}/meus-eventos/${event.id}`;
+    const content = await loadReminderContent(supabase, event, publicAppUrl);
     const resend = new Resend(resendApiKey);
 
     let sentCount = 0;
@@ -213,8 +257,8 @@ export async function sendEventReminderBatch(
           replyTo: "estudotop@estudotop.com.br",
           to: student.email as string,
           subject: `Lembrete do Evento — ${event.name}`,
-          html: eventReminderTemplate({ eventName: event.name, startsAtLabel, professorNames, eventUrl }),
-          text: eventReminderPlainText({ eventName: event.name, startsAtLabel, professorNames, eventUrl }),
+          html: eventReminderTemplate(content),
+          text: eventReminderPlainText(content),
         });
         if (emailError) throw emailError;
         sentCount++;

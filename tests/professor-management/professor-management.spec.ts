@@ -24,11 +24,14 @@ test("every row in simulado_event_participants already represents a valid partic
 
 test("the event card shows the participant count, including zero, without losing existing actions", () => {
   const pageClient = read("app/admin/eventos/page-client.tsx");
-  expect(pageClient).toContain("Participantes:");
-  expect(pageClient).toContain("event.participant_count");
+  const central = read("app/admin/eventos/EventsCentral.tsx");
+  expect(central).toContain('event.participant_count === 1 ? "Participante" : "Participantes"');
+  expect(central).toContain("<strong>{event.participant_count}</strong>");
   // Ações existentes preservadas.
-  expect(pageClient).toContain('PremiumButton href={`/admin/eventos/${event.id}`} variant="dark-primary">Gerenciar');
-  expect(pageClient).toContain("copyRegistrationLink(event.registration_url)");
+  expect(central).toContain("<PremiumButton href={`/admin/eventos/${event.id}`}");
+  expect(central).toContain("onCopyLink(event.registration_url)");
+  expect(pageClient).toContain("onCopyLink={copyRegistrationLink}");
+  expect(pageClient).toContain("navigator.clipboard.writeText(registrationUrl)");
 });
 
 test("professors table has ON DELETE RESTRICT toward auth.users, and simulado_event_professors has ON DELETE RESTRICT toward professors — the database itself enforces the deletion policy", () => {

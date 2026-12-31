@@ -144,3 +144,31 @@ ${eventUrl}
 
 EstudoTOP Simulados`;
 }
+
+// Mesmo lembrete em texto do WhatsApp. {primeiro_nome} é trocado por destinatário.
+export function eventReminderWhatsAppText({ eventName, startsAtLabel, endsAtLabel, professorNames, eventUrl }: EventReminderEmailProps & { endsAtLabel: string }) {
+  const plain = (value: string) => value.replace(/[\s*]+/g, " ").trim();
+  const professorLine = professorNames.length ? `🎓 *${professorNames.length > 1 ? "Professores" : "Professor"}:* ${plain(professorNames.join(", "))}\n` : "";
+  return `🦉 *ESTUDOTOP SIMULADOS*
+
+Olá, {primeiro_nome}! Tudo bem?
+
+Passando para lembrar que você está inscrito(a) no nosso evento:
+
+🎯 *${plain(eventName)}*
+
+📅 *Início:* ${startsAtLabel}
+⏰ *Término:* ${endsAtLabel}
+_Horário de Brasília_
+${professorLine}
+Recomendamos entrar com alguns minutos de antecedência para evitar imprevistos de última hora.
+
+Não deixe de participar! Essa é uma excelente oportunidade para avaliar seus conhecimentos e melhorar sua preparação.
+
+🔗 *Acesse o seu simulado:*
+${eventUrl}
+
+Bons estudos e sucesso! 🚀
+
+*Equipe EstudoTOP*`;
+}

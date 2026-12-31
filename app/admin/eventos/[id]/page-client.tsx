@@ -6,7 +6,7 @@ import { sortByPtBrLabel } from "@/app/lib/utils/sort";
 
 import { ChangeEvent, FormEvent, MouseEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Archive, ArrowLeft, Ban, CalendarClock, CheckCircle2, ClipboardCopy, Copy, ImageIcon, LayoutDashboard, Loader2, Pencil, PlayCircle, RotateCcw, Save, Search, ShieldCheck, Square, Unlock, UserPlus, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowLeft, Ban, CalendarClock, Check, CheckCircle2, CircleCheck, CircleX, ClipboardCopy, Clock3, Copy, ImageIcon, LayoutDashboard, Loader2, Pencil, PlayCircle, RotateCcw, Save, Search, ShieldCheck, Square, Unlock, UserPlus, Users, X, type LucideIcon } from "lucide-react";
 import { adminFetch } from "@/app/lib/supabase/adminFetch";
 import PremiumButton from "@/app/components/ui/PremiumButton";
 import PremiumInput from "@/app/components/ui/PremiumInput";
@@ -17,6 +17,10 @@ import type { SystemImage } from "@/lib/system-images";
 import BannerPositionModal from "../BannerPositionModal";
 import ProfessorAssignmentPicker from "./ProfessorAssignmentPicker";
 import ReminderButton, { type ReminderInfo } from "./ReminderButton";
+import { ReminderHistoryModal, ReminderNote } from "./ReminderHistory";
+import { lastReminders, type ReminderHistory, type ReminderRecord, type ReminderWindow } from "@/lib/eventReminderHistory";
+import EventParticipantContacts, { PARTICIPANT_TABS, ParticipantAvatar } from "@/app/components/events/EventParticipantContacts";
+import type { ContactTab, EventContact } from "@/lib/eventParticipantContacts";
 
 type EventData = ContextSettingsForm & { max_attempts: number;
   id: string;
@@ -41,16 +45,6 @@ type EventData = ContextSettingsForm & { max_attempts: number;
 
 type Simulado = { id: string; title: string };
 type Professor = { id: string; name: string; email: string; status: string };
-type Participant = {
-  id: string;
-  student_id: string;
-  joined_at: string;
-  source: string;
-  representative_attempt_id: string | null;
-  result_released_at: string | null;
-  attempts_count: number;
-  students: { id: string; name: string; email: string; status: string } | null;
-};
 type EligibleStudent = { id: string; name: string; email: string; status: string };
 
 type EditForm = ContextSettingsForm & { maxAttempts: number;
@@ -66,6 +60,8 @@ type EditForm = ContextSettingsForm & { maxAttempts: number;
   bannerPositionX: number;
   bannerPositionY: number;
 };
+
+const TAB_ICONS: Record<ContactTab, LucideIcon> = { registered: Users, completed: CircleCheck, not_started: CircleX, not_completed: Clock3 };
 
 function toDateTimeLocal(date: Date) {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -119,13 +115,18 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
   const [positioningBanner, setPositioningBanner] = useState(false);
   useEffect(() => { void Promise.all([loadSystemImages("event_card"), loadSystemImages("professor_event_banner")]).then(([cards, banners]) => { setCardImages(cards); setBannerImages(banners); }); }, []);
 
-  const [participants, setParticipants] = useState<Participant[] | null>(null);
-  const [eligibleStudents, setEligibleStudents] = useState<EligibleStudent[]>([]);
+  const [participantCounts, setParticipantCounts] = useState<Record<ContactTab, number> | null>(null);
+  const [participantTab, setParticipantTab] = useState<ContactTab>("registered");
+  const [participantsVersion, setParticipantsVersion] = useState(0);
+  const [eligibleStudents, setEligibleStudents] = useState<EligibleStudent[] | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
   const [participantSearch, setParticipantSearch] = useState("");
-  const [existingParticipantSearch, setExistingParticipantSearch] = useState("");
   const [addingParticipantId, setAddingParticipantId] = useState<string | null>(null);
-  const [removeTarget, setRemoveTarget] = useState<Participant | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<EventContact | null>(null);
   const [removingParticipant, setRemovingParticipant] = useState(false);
+  const [reminderHistory, setReminderHistory] = useState<ReminderHistory | null>(null);
+  const [reminderHistoryFailed, setReminderHistoryFailed] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<EventContact | null>(null);
 
   // Bloqueio de troca de Simulado por tentativa ativa (ver PATCH .../events/[id]):
   // guarda o payload original de save() para reenviar automaticamente depois
@@ -140,11 +141,28 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
   const loadParticipants = useCallback(async () => {
     const response = await adminFetch(`/api/admin/events/${id}/participants`);
     const json = await response.json();
-    if (json.ok) {
-      setParticipants(json.participants || []);
-      setEligibleStudents(json.eligible_students || []);
+    setEligibleStudents((current) => json.ok ? json.eligible_students || [] : current || []);
+  }, [id]);
+
+  const loadReminderHistory = useCallback(async () => {
+    try {
+      const json = await (await adminFetch(`/api/admin/events/${id}/reminder-history`, { cache: "no-store" })).json();
+      setReminderHistory(json.ok ? json : null);
+      setReminderHistoryFailed(!json.ok);
+    } catch {
+      setReminderHistory(null);
+      setReminderHistoryFailed(true);
     }
   }, [id]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadReminderHistory(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadReminderHistory, participantsVersion]);
+  const reminderRecords = useMemo(() => {
+    const byParticipant = new Map<string, ReminderRecord[]>();
+    for (const record of reminderHistory?.records || []) byParticipant.set(record.participant_id, [...(byParticipant.get(record.participant_id) || []), record]);
+    return { byParticipant, last: lastReminders(reminderHistory?.records || []) };
+  }, [reminderHistory]);
 
   const load = useCallback(async () => {
     const [eventResponse, simuladoResponse, professorResponse] = await Promise.all([
@@ -182,29 +200,17 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
     return () => window.clearInterval(interval);
   }, [reminder?.state, load]);
 
+  useEffect(() => {
+    if (!linkCopied) return;
+    const timer = window.setTimeout(() => setLinkCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [linkCopied]);
+
   const filteredEligibleStudents = sortByPtBrLabel(useMemo(() => {
     const term = participantSearch.toLowerCase().trim();
-    if (!term) return eligibleStudents;
-    return eligibleStudents.filter((student) => student.name.toLowerCase().includes(term) || student.email.toLowerCase().includes(term));
+    if (!term) return eligibleStudents || [];
+    return (eligibleStudents || []).filter((student) => student.name.toLowerCase().includes(term) || student.email.toLowerCase().includes(term));
   }, [eligibleStudents, participantSearch]), (item) => item.name);
-
-  // Participantes já inscritos: busca por nome/e-mail (client-side, a lista
-  // completa já chega em cada load()) e ordem A→Z estável — nome, depois
-  // e-mail, depois id como desempate final.
-  const sortedParticipants = useMemo(() => {
-    const term = existingParticipantSearch.toLowerCase().trim();
-    const base = participants || [];
-    const filtered = term
-      ? base.filter((participant) => (participant.students?.name || "").toLowerCase().includes(term) || (participant.students?.email || "").toLowerCase().includes(term))
-      : base;
-    return [...filtered].sort((left, right) => {
-      const nameCompare = (left.students?.name || "").localeCompare(right.students?.name || "", "pt-BR", { sensitivity: "base" });
-      if (nameCompare !== 0) return nameCompare;
-      const emailCompare = (left.students?.email || "").localeCompare(right.students?.email || "", "pt-BR", { sensitivity: "base" });
-      if (emailCompare !== 0) return emailCompare;
-      return left.id.localeCompare(right.id);
-    });
-  }, [participants, existingParticipantSearch]);
 
   async function addParticipant(studentId: string) {
     setAddingParticipantId(studentId);
@@ -218,7 +224,7 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
       const json = await response.json();
       setMessage(json.message);
       setIsError(!json.ok);
-      if (json.ok) { await Promise.all([load(), loadParticipants()]); setParticipantSearch(""); }
+      if (json.ok) { setParticipantsVersion((version) => version + 1); await Promise.all([load(), loadParticipants()]); setParticipantSearch(""); }
     } finally {
       setAddingParticipantId(null);
     }
@@ -233,7 +239,7 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
       const json = await response.json();
       setMessage(json.message);
       setIsError(!json.ok);
-      if (json.ok) { await Promise.all([load(), loadParticipants()]); setRemoveTarget(null); }
+      if (json.ok) { setParticipantsVersion((version) => version + 1); await Promise.all([load(), loadParticipants()]); setRemoveTarget(null); }
     } finally {
       setRemovingParticipant(false);
     }
@@ -291,17 +297,17 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
     }
   }
 
-  async function sendReminder() {
+  async function sendReminder(recentWindow: ReminderWindow | null) {
     const response = await adminFetch(`/api/admin/events/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "send_reminder" }),
+      body: JSON.stringify({ action: "send_reminder", recent_window: recentWindow }),
     });
     const json = await response.json();
     // Sempre recarrega do servidor (sucesso ou falha): o estado exibido
     // (available/cooldown/sending) é sempre recalculado lá, nunca inferido
     // localmente a partir da resposta deste único clique.
-    await load();
+    await Promise.all([load(), loadReminderHistory()]);
     return { ok: Boolean(json.ok), message: json.message as string };
   }
 
@@ -324,6 +330,7 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
     }
     try {
       await navigator.clipboard.writeText(event.registration_url);
+      setLinkCopied(true);
       setMessage("Link de cadastro copiado.");
       setIsError(false);
     } catch {
@@ -462,49 +469,65 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
     setIsError(false);
   }
 
-  if (!event || !form) return <main className="et-admin-dark-page min-h-full p-8">{message || "Carregando..."}</main>;
+  if (!event || !form) return (
+    <main className="et-admin-dark-page et-event-detail relative min-h-full">
+      <div className="et-event-backdrop" aria-hidden="true" />
+      <div className="et-event-container">
+        <Link href="/admin/eventos" className="et-event-back"><ArrowLeft size={16} aria-hidden="true" />Voltar aos Eventos</Link>
+        {message
+          ? <div role="alert" className="et-event-loading" data-error="true"><AlertTriangle size={26} aria-hidden="true" /><p>{message}</p></div>
+          : <div role="status" className="et-event-loading"><Loader2 size={26} className="animate-spin" aria-hidden="true" /><p>Carregando...</p></div>}
+      </div>
+    </main>
+  );
   const pending = event.simulado_event_participants.filter((item) => item.representative_attempt_id && !item.result_released_at).length;
 
   return (
-    <main className="et-admin-dark-page relative min-h-full overflow-hidden px-4 py-8">
-      <div className="pointer-events-none absolute left-1/3 top-0 h-80 w-80 rounded-full bg-orange-500/[0.07] blur-[110px]" />
-      <div className="relative mx-auto max-w-6xl">
-        <Link href="/admin/eventos" className="mb-5 inline-flex items-center gap-2 text-sm font-semibold text-slate-400 transition hover:text-orange-300"><ArrowLeft size={16} />Voltar aos Eventos</Link>
-        <section className="rounded-[2rem] border border-white/10 bg-[#0b1422]/90 p-6 shadow-2xl shadow-black/30 sm:p-8">
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
-            <div>
-              <p className="text-xs font-black uppercase tracking-[0.2em] text-orange-400">{event.code}</p>
-              <h1 className="mt-2 text-3xl font-black sm:text-4xl">{event.name}</h1>
-              {event.registration_url && <a href={event.registration_url} target="_blank" rel="noreferrer" className="mt-3 inline-block break-all text-sm text-slate-400 transition hover:text-orange-300">Link público: {event.registration_url}</a>}
+    <main className="et-admin-dark-page et-event-detail relative min-h-full">
+      <div className="et-event-backdrop" aria-hidden="true" />
+      <div className="et-event-container">
+        <Link href="/admin/eventos" className="et-event-back"><ArrowLeft size={16} aria-hidden="true" />Voltar aos Eventos</Link>
+        <section className="et-event-header">
+          <div className="et-event-heading">
+            <div className="et-event-emblem" aria-hidden="true"><CalendarClock size={46} strokeWidth={1.7} /></div>
+            <div className="et-event-identity">
+              <p className="et-event-code">{event.code}</p>
+              <h1>{event.name}</h1>
+              {event.registration_url && (
+                <div className="et-event-link">
+                  <a href={event.registration_url} target="_blank" rel="noreferrer">Link público: {event.registration_url}</a>
+                  <button type="button" onClick={() => void copyRegistrationLink()} data-copied={linkCopied} title={linkCopied ? "Link copiado" : "Copiar link público"} aria-label={linkCopied ? "Link público copiado" : "Copiar link público"}>{linkCopied ? <Check size={15} /> : <Copy size={15} />}</button>
+                </div>
+              )}
             </div>
-            {event.effective_status !== "archived" && <PremiumButton variant="dark-primary" onClick={() => { setEditing(true); setMessage(""); }} icon={<Pencil size={16} />}>Editar dados</PremiumButton>}
+            {event.effective_status !== "archived" && <PremiumButton variant="dark-primary" className="et-event-edit" onClick={() => { setEditing(true); setMessage(""); }} icon={<Pencil size={17} />}>Editar dados</PremiumButton>}
           </div>
 
-          <div className="mt-6 flex flex-wrap gap-3">
-            {event.simulado_id && <PremiumButton href={`/professor/eventos/${id}?popup=1`} target="_blank" rel="noopener noreferrer" variant="dark" icon={<LayoutDashboard size={17} />}>Acompanhar Evento</PremiumButton>}
-            {event.effective_status === "scheduled" && event.simulado_id && <PremiumButton variant="dark-primary" disabled={saving} onClick={() => void action("start")} icon={<PlayCircle size={17} />}>Iniciar agora</PremiumButton>}
-            {event.effective_status === "active" && <PremiumButton variant="dark-danger" disabled={saving} onClick={() => void action("close")} icon={<Square size={17} />}>Encerrar</PremiumButton>}
-            {event.effective_status === "closed" && <PremiumButton variant="dark-primary" disabled={saving} onClick={() => { const suggested = new Date(Date.now() + 2 * 60 * 60 * 1000); setReopenEndsAt(toDateTimeLocal(suggested)); setReopening(true); }} icon={<RotateCcw size={17} />}>Reabrir evento</PremiumButton>}
-            {pending > 0 && event.result_policy === "blocked" && <PremiumButton variant="dark-success" disabled={saving} onClick={() => void action("release_results")} icon={<Unlock size={17} />}>Liberar {pending} resultados</PremiumButton>}
-            <PremiumButton variant="dark" onClick={() => void copyRegistrationLink()} icon={<ClipboardCopy size={17} />}>Copiar link de cadastro</PremiumButton>
-            <PremiumButton variant="dark" disabled={saving} onClick={() => void action("duplicate")} icon={<Copy size={17} />}>Duplicar</PremiumButton>
-            {event.effective_status !== "archived" && <PremiumButton variant="dark-warning" disabled={saving} onClick={() => void action("archive")} icon={<Archive size={17} />}>Arquivar</PremiumButton>}
+          <div className="et-event-actions">
+            {event.simulado_id && <PremiumButton href={`/professor/eventos/${id}?popup=1`} target="_blank" rel="noopener noreferrer" variant="dark" icon={<LayoutDashboard size={18} />}>Acompanhar Evento</PremiumButton>}
+            {event.effective_status === "scheduled" && event.simulado_id && <PremiumButton variant="dark-primary" disabled={saving} onClick={() => void action("start")} icon={<PlayCircle size={19} />}>Iniciar agora</PremiumButton>}
+            {event.effective_status === "active" && <PremiumButton variant="dark-danger" disabled={saving} onClick={() => void action("close")} icon={<Square size={18} />}>Encerrar</PremiumButton>}
+            {event.effective_status === "closed" && <PremiumButton variant="dark-primary" disabled={saving} onClick={() => { const suggested = new Date(Date.now() + 2 * 60 * 60 * 1000); setReopenEndsAt(toDateTimeLocal(suggested)); setReopening(true); }} icon={<RotateCcw size={18} />}>Reabrir evento</PremiumButton>}
+            {pending > 0 && event.result_policy === "blocked" && <PremiumButton variant="dark-success" disabled={saving} onClick={() => void action("release_results")} icon={<Unlock size={18} />}>Liberar {pending} resultados</PremiumButton>}
+            <PremiumButton variant="dark" onClick={() => void copyRegistrationLink()} icon={<ClipboardCopy size={18} />}>Copiar link de cadastro</PremiumButton>
+            <PremiumButton variant="dark" disabled={saving} onClick={() => void action("duplicate")} icon={<Copy size={18} />}>Duplicar</PremiumButton>
+            {event.effective_status !== "archived" && <PremiumButton variant="dark-warning" disabled={saving} onClick={() => void action("archive")} icon={<Archive size={18} />}>Arquivar</PremiumButton>}
           </div>
           {reminder?.can_send && (
-            <div className="mt-5">
-              <ReminderButton reminder={reminder} participantCount={participants?.length ?? event.simulado_event_participants.length} onSend={sendReminder} />
+            <div className="et-event-reminder">
+              <ReminderButton eventId={id} reminder={reminder} participantCount={participantCounts?.registered ?? event.simulado_event_participants.length} history={reminderHistory} onSend={sendReminder} onHistoryChange={loadReminderHistory} />
             </div>
           )}
-          {!event.simulado_id && <div className="mt-5 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 font-semibold text-amber-200">Evento sem Simulado vinculado. Início e aplicação estão bloqueados até a configuração ser concluída.</div>}
-          {event.effective_status === "archived" && <div className="mt-5 rounded-2xl border border-slate-400/20 bg-white/[0.04] p-4 text-slate-300">Evento arquivado em modo histórico e somente leitura. A duplicação permanece disponível.</div>}
+          {!event.simulado_id && <p className="et-event-note" data-tone="warning">Evento sem Simulado vinculado. Início e aplicação estão bloqueados até a configuração ser concluída.</p>}
+          {event.effective_status === "archived" && <p className="et-event-note">Evento arquivado em modo histórico e somente leitura. A duplicação permanece disponível.</p>}
         </section>
 
-        {message && <div className={`mt-5 flex items-center gap-3 rounded-2xl border px-4 py-3 text-sm ${isError ? "border-red-400/20 bg-red-500/10 text-red-200" : "border-emerald-400/20 bg-emerald-500/10 text-emerald-200"}`}><CheckCircle2 size={17} />{message}</div>}
+        {message && <div role={isError ? "alert" : "status"} className="et-event-message" data-error={isError}>{isError ? <AlertTriangle size={17} aria-hidden="true" /> : <CheckCircle2 size={17} aria-hidden="true" />}{message}</div>}
 
-        {reopening && <form onSubmit={reopenEvent} className="mt-6 rounded-[1.7rem] border border-orange-300/15 bg-[#0b1422]/95 p-5 shadow-[0_0_36px_rgba(249,115,22,0.08)]"><h2 className="text-lg font-black">Reabrir Evento</h2><p className="mt-1 text-sm text-slate-400">Defina o novo término em horário de Brasília. Todo o histórico será preservado.</p><div className="mt-5 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]"><PremiumInput variant="jornada" label="Novo término" type="datetime-local" value={reopenEndsAt} onChange={(change: ChangeEvent<HTMLInputElement>) => setReopenEndsAt(change.target.value)} onClick={openDateTimePicker} className="[color-scheme:dark] cursor-pointer" required /><div className="flex items-end gap-2"><PremiumButton type="submit" variant="dark-primary" disabled={saving} icon={<RotateCcw size={16} />}>Confirmar reabertura</PremiumButton><PremiumButton variant="dark" onClick={() => setReopening(false)}>Cancelar</PremiumButton></div></div></form>}
+        {reopening && <form onSubmit={reopenEvent} className="mx-auto mt-6 max-w-6xl rounded-[1.7rem] border border-orange-300/15 bg-[#0b1422]/95 p-5 shadow-[0_0_36px_rgba(249,115,22,0.08)]"><h2 className="text-lg font-black">Reabrir Evento</h2><p className="mt-1 text-sm text-slate-400">Defina o novo término em horário de Brasília. Todo o histórico será preservado.</p><div className="mt-5 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]"><PremiumInput variant="jornada" label="Novo término" type="datetime-local" value={reopenEndsAt} onChange={(change: ChangeEvent<HTMLInputElement>) => setReopenEndsAt(change.target.value)} onClick={openDateTimePicker} className="[color-scheme:dark] cursor-pointer" required /><div className="flex items-end gap-2"><PremiumButton type="submit" variant="dark-primary" disabled={saving} icon={<RotateCcw size={16} />}>Confirmar reabertura</PremiumButton><PremiumButton variant="dark" onClick={() => setReopening(false)}>Cancelar</PremiumButton></div></div></form>}
 
         {editing && (
-          <form onSubmit={save} className="mt-6 rounded-[2rem] border border-orange-300/15 bg-[#0b1422]/95 p-5 shadow-[0_24px_80px_rgba(0,0,0,0.42),0_0_42px_rgba(249,115,22,0.08)] sm:p-7">
+          <form onSubmit={save} className="mx-auto mt-6 max-w-6xl rounded-[2rem] border border-orange-300/15 bg-[#0b1422]/95 p-5 shadow-[0_24px_80px_rgba(0,0,0,0.42),0_0_42px_rgba(249,115,22,0.08)] sm:p-7">
             <div className="mb-6 flex items-center justify-between border-b border-white/[0.08] pb-5">
               <div><h2 className="text-xl font-black">Editar dados do Evento</h2><p className="mt-1 text-xs text-slate-500">Horários exibidos no fuso de Brasília</p></div>
               <PremiumButton variant="dark" onClick={() => { setEditing(false); setForm(formFromEvent(event)); }} icon={<X size={16} />}>Cancelar</PremiumButton>
@@ -533,99 +556,94 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
           </form>
         )}
 
-        <section className="mt-8 rounded-[1.7rem] border border-white/10 bg-white/[0.05] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3"><CalendarClock className="text-orange-400" /><h2 className="text-xl font-black">Participantes</h2></div>
-            <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs font-bold text-slate-300">{participants?.length ?? event.simulado_event_participants.length} inscritos · {pending} resultados pendentes</span>
+        <div className="et-event-indicators-box">
+          <div role="tablist" aria-label="Grupos de participantes" className="et-event-indicators">
+            {PARTICIPANT_TABS.map((item) => {
+              const Icon = TAB_ICONS[item.key];
+              const count = participantCounts ? participantCounts[item.key] : "…";
+              return (
+                <button key={item.key} type="button" role="tab" data-group={item.key} aria-selected={participantTab === item.key} aria-label={`${item.label} (${count})`} title={item.hint} onClick={() => setParticipantTab(item.key)} className="et-event-indicator">
+                  <span className="et-event-indicator-icon"><Icon size={32} aria-hidden="true" /></span>
+                  <span className="et-event-indicator-text"><span>{item.label}</span><strong>{count}</strong></span>
+                  <svg className="et-event-fiber" viewBox="0 0 320 56" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                      <linearGradient id={`et-event-fiber-${item.key}`} x1="0" x2="1" y1="0" y2="0">
+                        <stop offset="0" stopColor="currentColor" stopOpacity="0" />
+                        <stop offset="0.5" stopColor="currentColor" stopOpacity="0.55" />
+                        <stop offset="0.72" stopColor="currentColor" stopOpacity="1" />
+                        <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+                      </linearGradient>
+                    </defs>
+                    {["halo", "line"].map((layer) => <path key={layer} data-layer={layer} d="M88 53 C170 53 236 50 320 14" fill="none" stroke={`url(#et-event-fiber-${item.key})`} vectorEffect="non-scaling-stroke" />)}
+                  </svg>
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          <div className="mt-6 grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-            <div className="rounded-2xl border border-white/[0.07] bg-black/15 p-4">
-              <h3 className="text-sm font-bold text-white">Participantes atuais</h3>
-              {participants && participants.length > 0 && (
-                <div className="relative mt-3">
-                  <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="text"
-                    value={existingParticipantSearch}
-                    onChange={(event) => setExistingParticipantSearch(event.target.value)}
-                    placeholder="Buscar participante por nome ou e-mail..."
-                    className="h-11 w-full rounded-xl border border-white/10 bg-black/20 pl-9 pr-3 text-sm text-white outline-none placeholder:text-slate-600 focus:border-orange-400/50"
-                  />
-                </div>
-              )}
-              {!participants ? (
-                <p className="mt-4 text-sm text-slate-500">Carregando...</p>
-              ) : participants.length === 0 ? (
-                <p className="mt-4 rounded-xl border border-dashed border-white/10 bg-white/[0.02] p-4 text-sm text-slate-500">Nenhum aluno participa deste Evento ainda.</p>
-              ) : sortedParticipants.length === 0 ? (
-                <p className="mt-4 rounded-xl border border-dashed border-white/10 bg-white/[0.02] p-4 text-sm text-slate-500">Nenhum participante encontrado para esta busca.</p>
-              ) : (
-                <div className="mt-4 max-h-[420px] space-y-2.5 overflow-y-auto pr-1">
-                  {sortedParticipants.map((participant) => {
-                    const hasHistory = participant.attempts_count > 0;
-                    return (
-                      <div key={participant.id} className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3.5">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-bold text-white">{participant.students?.name || "Aluno"}</p>
-                            <p className="truncate text-xs text-slate-500">{participant.students?.email}</p>
-                            <p className="mt-1 text-[11px] text-slate-600">Entrou em {new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }).format(new Date(participant.joined_at))} · {participant.source === "admin" ? "adicionado pelo Admin" : "link público"}</p>
-                          </div>
-                          {hasHistory ? (
-                            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300"><ShieldCheck size={12} />Histórico preservado</span>
-                          ) : (
-                            <PremiumButton variant="danger" icon={<Ban size={13} />} className="!px-3 !py-1.5 !text-xs" onClick={() => setRemoveTarget(participant)}>Remover</PremiumButton>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+        <div className="et-event-panels">
+          <section className="et-event-panel et-event-panel-participants">
+            <div className="et-event-panel-head">
+              <h2><Users size={24} aria-hidden="true" />Participantes</h2>
+              <span className="et-event-pill">{participantCounts?.registered ?? event.simulado_event_participants.length} inscritos · {pending} resultados pendentes</span>
             </div>
+            <EventParticipantContacts
+              eventId={id}
+              eventName={event.name}
+              theme="dark"
+              tab={participantTab}
+              reloadKey={participantsVersion}
+              onCounts={setParticipantCounts}
+              renderNote={(contact) => reminderHistory
+                ? <ReminderNote name={contact.name} last={reminderRecords.last.get(contact.id)} hasRecords={reminderRecords.byParticipant.has(contact.id)} onOpen={() => setHistoryTarget(contact)} />
+                : reminderHistoryFailed && <p className="et-event-last-reminder"><span>Histórico de lembretes indisponível</span></p>}
+              renderAction={(contact) => contact.attempts_count > 0 ? (
+                <span className="et-event-preserved"><ShieldCheck size={13} aria-hidden="true" />Histórico preservado</span>
+              ) : (
+                <PremiumButton variant="dark-danger" icon={<Ban size={14} />} className="et-event-remove" onClick={() => setRemoveTarget(contact)}>Remover</PremiumButton>
+              )}
+            />
+          </section>
 
-            <div className="rounded-2xl border border-orange-500/15 bg-orange-500/[0.035] p-4">
-              <h3 className="text-sm font-bold text-white">Adicionar participante</h3>
-              <p className="mt-1 text-xs text-orange-200/55">Somente alunos ativos que ainda não participam deste Evento.</p>
-              <div className="relative mt-3">
-                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-                <input
-                  type="text"
-                  value={participantSearch}
-                  onChange={(event) => setParticipantSearch(event.target.value)}
-                  placeholder="Buscar por nome ou e-mail..."
-                  className="h-11 w-full rounded-xl border border-white/10 bg-black/20 pl-9 pr-3 text-sm text-white outline-none placeholder:text-slate-600 focus:border-orange-400/50"
-                />
-              </div>
-              <div className="mt-3 max-h-[320px] space-y-2 overflow-y-auto pr-1">
-                {filteredEligibleStudents.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-white/10 bg-white/[0.02] p-4 text-center text-sm text-slate-500">Nenhum aluno disponível encontrado.</p>
-                ) : (
-                  filteredEligibleStudents.slice(0, 50).map((student) => (
-                    <div key={student.id} className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-black/15 p-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-white">{student.name}</p>
-                        <p className="truncate text-xs text-slate-500">{student.email}</p>
+          <section className="et-event-panel et-event-panel-add">
+            <h2><UserPlus size={27} aria-hidden="true" />Adicionar participante</h2>
+            <p className="et-event-panel-hint">Somente alunos ativos que ainda não participam deste Evento.</p>
+            <div className="et-event-search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                type="text"
+                value={participantSearch}
+                onChange={(event) => setParticipantSearch(event.target.value)}
+                placeholder="Buscar por nome ou e-mail..."
+                aria-label="Buscar aluno por nome ou e-mail"
+              />
+            </div>
+            {!eligibleStudents ? <p className="et-event-empty">Carregando...</p> : filteredEligibleStudents.length === 0 ? (
+              <p className="et-event-empty">Nenhum aluno disponível encontrado.</p>
+            ) : (
+              <div className="et-event-list-box">
+                <ul className="et-event-list" tabIndex={0} aria-label="Alunos disponíveis">
+                  {filteredEligibleStudents.slice(0, 50).map((student) => (
+                    <li key={student.id} className="et-event-student">
+                      <ParticipantAvatar name={student.name} />
+                      <div>
+                        <p className="et-event-person-name">{student.name}</p>
+                        <p className="et-event-student-email" title={student.email}>{student.email}</p>
                       </div>
-                      <PremiumButton
-                        variant="dark-primary"
-                        icon={<UserPlus size={13} />}
-                        className="!shrink-0 !px-3 !py-1.5 !text-xs"
-                        disabled={addingParticipantId === student.id}
-                        onClick={() => void addParticipant(student.id)}
-                      >
+                      <PremiumButton variant="dark-primary" icon={<UserPlus size={15} />} className="et-event-add" disabled={addingParticipantId === student.id} onClick={() => void addParticipant(student.id)}>
                         {addingParticipantId === student.id ? "Adicionando..." : "Adicionar"}
                       </PremiumButton>
-                    </div>
-                  ))
-                )}
+                    </li>
+                  ))}
+                </ul>
               </div>
-            </div>
-          </div>
-        </section>
+            )}
+          </section>
+        </div>
       </div>
 
+      {historyTarget && <ReminderHistoryModal name={historyTarget.name} records={reminderRecords.byParticipant.get(historyTarget.id) || []} onClose={() => setHistoryTarget(null)} />}
       {removeTarget && (
         <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/75 px-4 backdrop-blur-sm">
           <div className="relative isolate w-full max-w-lg rounded-[2rem] border border-red-500/20 bg-[#0b1422] p-7 shadow-2xl">
@@ -637,13 +655,13 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
                 <p className="text-xs font-semibold uppercase tracking-[0.18em] text-red-300">Confirmar remoção</p>
                 <h2 className="mt-1 text-xl font-semibold text-white">Remover aluno deste Evento?</h2>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  {removeTarget.students?.name} perderá o acesso a este Evento. Nenhum histórico pedagógico foi registrado por ele aqui — a remoção é segura.
+                  {removeTarget.name} perderá o acesso a este Evento. Nenhum histórico pedagógico foi registrado por ele aqui — a remoção é segura.
                 </p>
               </div>
             </div>
             <div className="mt-6 flex gap-3">
               <PremiumButton variant="dark" full onClick={() => setRemoveTarget(null)} disabled={removingParticipant}>Voltar</PremiumButton>
-              <PremiumButton variant="danger" full icon={<Ban size={15} />} onClick={() => void removeParticipant()} disabled={removingParticipant}>
+              <PremiumButton variant="dark-danger" full icon={<Ban size={15} />} onClick={() => void removeParticipant()} disabled={removingParticipant}>
                 {removingParticipant ? "Removendo..." : "Remover do Evento"}
               </PremiumButton>
             </div>
@@ -700,7 +718,7 @@ export default function EventoAdminDetailClient({ id }: { id: string }) {
             </div>
             <div className="mt-6 flex gap-3">
               <PremiumButton variant="dark" full onClick={() => setConfirmTerminate(false)} disabled={terminating}>Voltar</PremiumButton>
-              <PremiumButton variant="danger" full icon={terminating ? <Loader2 size={15} className="animate-spin" /> : <Square size={15} />} onClick={() => void terminateActiveAttemptsAndRetry()} disabled={terminating}>
+              <PremiumButton variant="dark-danger" full icon={terminating ? <Loader2 size={15} className="animate-spin" /> : <Square size={15} />} onClick={() => void terminateActiveAttemptsAndRetry()} disabled={terminating}>
                 {terminating ? "Encerrando..." : "Encerrar tentativas"}
               </PremiumButton>
             </div>

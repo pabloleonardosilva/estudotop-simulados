@@ -4,10 +4,11 @@ import { requireAdmin } from "@/lib/server/authGuard";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { closeSimuladoEvent, effectiveEventStatus, releasePendingEventResults, reopenSimuladoEvent } from "@/lib/server/simuladoEvents";
 import { eventAcceptsReminder, getReminderStatusInfo, sendEventReminderBatch } from "@/lib/server/eventReminders";
+import { isReminderWindow } from "@/lib/eventReminderHistory";
 import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
 import { logActivity } from "@/lib/logging/activity-log";
 
-type Payload = Partial<ContextualSimuladoSettings> & { max_attempts?: unknown; action?: unknown; name?: unknown; simulado_id?: unknown; starts_at?: unknown; ends_at?: unknown; duration_minutes?: unknown; result_policy?: unknown; professor_ids?: unknown; card_image_id?: unknown; professor_banner_image_id?: unknown; professor_banner_position_x?: unknown; professor_banner_position_y?: unknown };
+type Payload = Partial<ContextualSimuladoSettings> & { recent_window?: unknown; max_attempts?: unknown; action?: unknown; name?: unknown; simulado_id?: unknown; starts_at?: unknown; ends_at?: unknown; duration_minutes?: unknown; result_policy?: unknown; professor_ids?: unknown; card_image_id?: unknown; professor_banner_image_id?: unknown; professor_banner_position_x?: unknown; professor_banner_position_y?: unknown };
 
 function bannerPosition(value: unknown) {
   const number = Number(value);
@@ -86,7 +87,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!eventAcceptsReminder(current)) {
       return NextResponse.json({ ok: false, message: "O lembrete só pode ser enviado enquanto o Evento está agendado." }, { status: 409 });
     }
-    const result = await sendEventReminderBatch(supabase, current, admin.id, request);
+    const recentWindow = body.recent_window ?? null;
+    if (recentWindow !== null && !isReminderWindow(recentWindow)) return NextResponse.json({ ok: false, message: "Período de lembrete recente inválido." }, { status: 400 });
+    const result = await sendEventReminderBatch(supabase, current, admin.id, request, recentWindow);
     if (result.ok && result.state === "sent") {
       return NextResponse.json({ ok: true, message: `Lembrete enviado a ${result.recipientsSent} de ${result.recipientsTotal} participante(s).`, recipients_sent: result.recipientsSent, recipients_total: result.recipientsTotal });
     }

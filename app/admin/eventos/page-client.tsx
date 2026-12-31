@@ -3,8 +3,8 @@ import ContextSettingsFields, { defaultContextSettings, type ContextSettingsForm
 
 import { sortByPtBrLabel } from "@/app/lib/utils/sort";
 
-import { FormEvent, MouseEvent, useCallback, useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Clock3, ImageIcon, Link2, Loader2, Plus, Sparkles, Users } from "lucide-react";
+import { FormEvent, MouseEvent, useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle2, Clock3, ImageIcon, Loader2, Plus, Sparkles } from "lucide-react";
 import { adminFetch } from "@/app/lib/supabase/adminFetch";
 import PremiumButton from "@/app/components/ui/PremiumButton";
 import PremiumInput from "@/app/components/ui/PremiumInput";
@@ -13,31 +13,13 @@ import SearchableSelect from "@/app/components/ui/SearchableSelect";
 import ImageLibraryPicker, { loadSystemImages } from "@/app/admin/configuracoes/imagens-do-sistema/ImageLibraryPicker";
 import type { SystemImage } from "@/lib/system-images";
 import BannerPositionModal from "./BannerPositionModal";
+import EventsCentral from "./EventsCentral";
+import type { EventRow } from "./listing";
 
-type EventRow = { id: string; name: string; public_slug: string; registration_url: string | null; effective_status: string; starts_at: string; ends_at: string; duration_minutes: number; result_policy: string; participant_count: number; simulados?: { title?: string } | null };
 type Simulado = { id: string; title: string };
 type Professor = { id: string; name: string; email: string; status: string };
 
 const DEFAULT_DURATION_MINUTES = 120;
-
-const eventStatusBadge: Record<string, { label: string; className: string }> = {
-  scheduled: { label: "Agendado", className: "border-blue-500/20 bg-blue-500/10 text-blue-300" },
-  active: { label: "Em andamento", className: "border-emerald-500/20 bg-emerald-500/10 text-emerald-300" },
-  closed: { label: "Encerrado", className: "border-amber-500/20 bg-amber-500/10 text-amber-300" },
-  archived: { label: "Arquivado", className: "border-slate-500/20 bg-slate-500/10 text-slate-300" },
-};
-
-function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" }).format(new Date(value));
-}
-
-function formatDurationHours(minutes: number) {
-  const hours = Math.floor(minutes / 60);
-  const remainder = minutes % 60;
-  if (hours <= 0) return `${remainder}min`;
-  if (remainder === 0) return `${hours}h`;
-  return `${hours}h ${remainder}min`;
-}
 
 function toDateTimeLocal(date: Date) {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -58,7 +40,8 @@ function openDateTimePicker(event: MouseEvent<HTMLInputElement>) {
 
 export default function EventosAdminClient() {
   const schedule = initialSchedule();
-  const [events, setEvents] = useState<EventRow[]>([]);
+  const [listing, setListing] = useState<{ events: EventRow[] | null; loadedAt: number; failed: boolean }>({ events: null, loadedAt: 0, failed: false });
+  const messageRef = useRef<HTMLDivElement>(null);
   const [simulados, setSimulados] = useState<Simulado[]>([]);
   const [professors, setProfessors] = useState<Professor[]>([]);
   const [open, setOpen] = useState(false);
@@ -82,19 +65,28 @@ export default function EventosAdminClient() {
   const [bannerImages, setBannerImages] = useState<SystemImage[]>([]);
   useEffect(() => { void Promise.all([loadSystemImages("event_card"), loadSystemImages("professor_event_banner")]).then(([cards, banners]) => { setCardImages(cards); setCardImageId((current) => current || cards[0]?.id || null); setBannerImages(banners); }); }, []);
 
-  const load = useCallback(async () => {
-    const [eventResponse, simuladoResponse, professorResponse] = await Promise.all([
-      adminFetch("/api/admin/events"),
+  const loadEvents = useCallback(async () => {
+    try {
+      const json = await (await adminFetch("/api/admin/events")).json();
+      if (!json.ok) throw new Error(json.message);
+      setListing({ events: json.events, loadedAt: Date.now(), failed: false });
+    } catch {
+      setListing((current) => ({ ...current, failed: true }));
+    }
+  }, []);
+
+  const loadFormOptions = useCallback(async () => {
+    const [simuladoResponse, professorResponse] = await Promise.all([
       adminFetch("/api/admin/simulados"),
       adminFetch("/api/admin/professors"),
     ]);
-    const eventJson = await eventResponse.json();
     const simuladoJson = await simuladoResponse.json();
     const professorJson = await professorResponse.json();
-    if (eventJson.ok) setEvents(eventJson.events);
     if (simuladoJson.ok) setSimulados(simuladoJson.simulados || simuladoJson.data || []);
     if (professorJson.ok) setProfessors((professorJson.professors || []).filter((item: Professor) => item.status === "active"));
   }, []);
+
+  const load = useCallback(() => Promise.all([loadEvents(), loadFormOptions()]), [loadEvents, loadFormOptions]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -174,37 +166,43 @@ export default function EventosAdminClient() {
     }
   }
 
+  function reportCopyError(text: string) {
+    setMessage(text);
+    setIsError(true);
+    window.requestAnimationFrame(() => messageRef.current?.scrollIntoView({ block: "center" }));
+    return false;
+  }
+
   async function copyRegistrationLink(registrationUrl: string | null) {
-    if (!registrationUrl) {
-      setMessage("Configure NEXT_PUBLIC_APP_URL com a URL pública do sistema antes de copiar o link.");
-      setIsError(true);
-      return;
-    }
+    if (!registrationUrl) return reportCopyError("Configure NEXT_PUBLIC_APP_URL com a URL pública do sistema antes de copiar o link.");
     try {
       await navigator.clipboard.writeText(registrationUrl);
-      setMessage("Link de cadastro copiado.");
-      setIsError(false);
+      setMessage("");
+      return true;
     } catch {
-      setMessage("Não foi possível copiar o link de cadastro.");
-      setIsError(true);
+      return reportCopyError("Não foi possível copiar o link de cadastro.");
     }
   }
 
-  return (
-    <main className="et-admin-dark-page relative min-h-full overflow-hidden px-4 py-8">
-      <div className="pointer-events-none absolute left-1/3 top-0 h-80 w-80 rounded-full bg-orange-500/[0.07] blur-[110px]" />
-      <div className="pointer-events-none absolute right-0 top-40 h-72 w-72 rounded-full bg-amber-300/[0.04] blur-[120px]" />
-      <div className="relative mx-auto max-w-7xl">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <p className="text-xs font-black uppercase tracking-[0.22em] text-orange-400">Gestão</p>
-            <h1 className="mt-2 text-3xl font-black sm:text-4xl">Eventos de Simulado</h1>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Programe aplicações, defina a janela de realização e controle a liberação dos resultados.</p>
-          </div>
-          <PremiumButton variant="dark-primary" onClick={() => { setMessage(""); setOpen((value) => !value); }} icon={<Plus size={17} />} className="shadow-lg shadow-orange-500/20">Novo Evento</PremiumButton>
-        </div>
+  function toggleForm() {
+    setMessage("");
+    setOpen((value) => !value);
+  }
 
-        {message && <div className={`mt-5 flex items-center gap-3 rounded-2xl border px-4 py-3 text-sm ${isError ? "border-red-400/20 bg-red-500/10 text-red-200" : "border-emerald-400/20 bg-emerald-500/10 text-emerald-200"}`}><CheckCircle2 size={17} />{message}</div>}
+  return (
+    <main className="et-admin-dark-page et-events-hub relative min-h-full">
+      <div className="et-events-backdrop" aria-hidden="true" />
+      <div className="et-events-container">
+        <header className="et-events-header">
+          <div>
+            <p>EstudoTOP / Gestão</p>
+            <h1>Eventos de Simulado</h1>
+            <span>Gerencie suas aplicações e acompanhe seus participantes.</span>
+          </div>
+          <PremiumButton variant="dark-primary" onClick={toggleForm} icon={<Plus size={17} />} className="et-events-button-primary">Novo evento</PremiumButton>
+        </header>
+
+        {message && <div ref={messageRef} role={isError ? "alert" : "status"} className={`mt-5 flex items-center gap-3 rounded-2xl border px-4 py-3 text-sm ${isError ? "border-red-400/20 bg-red-500/10 text-red-200" : "border-emerald-400/20 bg-emerald-500/10 text-emerald-200"}`}><CheckCircle2 size={17} />{message}</div>}
 
         {open && (
           <form onSubmit={submit} className="relative mt-7 overflow-hidden rounded-[2rem] border border-orange-300/15 bg-[#0b1422]/95 p-5 shadow-[0_24px_80px_rgba(0,0,0,0.42),0_0_42px_rgba(249,115,22,0.08)] sm:p-7">
@@ -240,9 +238,16 @@ export default function EventosAdminClient() {
           </form>
         )}
 
-        <div className="mt-8 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {events.map((event) => { const badge = eventStatusBadge[event.effective_status] || { label: event.effective_status, className: "border-slate-500/20 bg-slate-500/10 text-slate-300" }; return <article key={event.id} className="rounded-[1.7rem] border border-white/10 bg-white/[0.05] p-6"><div className="flex items-start justify-between gap-3"><CalendarClock className="text-orange-400" /><span className={`shrink-0 rounded-full border px-3 py-1 text-xs font-bold ${badge.className}`}>{badge.label}</span></div><h2 className="mt-4 text-xl font-black">{event.name}</h2><p className="mt-2 text-sm text-slate-400">{event.simulados?.title || "Sem Simulado"}</p><div className="mt-3 space-y-1 text-xs text-slate-500"><p>Início: <span className="text-slate-300">{formatDateTime(event.starts_at)}</span></p><p>Término: <span className="text-slate-300">{formatDateTime(event.ends_at)}</span></p><p>Duração: <span className="text-slate-300">{formatDurationHours(event.duration_minutes)}</span></p><p className="flex items-center gap-1.5"><Users size={13} className="text-orange-400" />Participantes: <span className="font-bold text-slate-300">{event.participant_count}</span></p></div>{!event.simulados && <div className="mt-4 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm font-semibold text-amber-200">Configuração incompleta: vincule um Simulado antes de iniciar.</div>}<div className="mt-5 flex items-center gap-2"><PremiumButton href={`/admin/eventos/${event.id}`} variant="dark-primary">Gerenciar</PremiumButton><PremiumButton variant="dark" onClick={() => void copyRegistrationLink(event.registration_url)} className="h-10 w-10 !rounded-xl !p-0" icon={<Link2 size={17} />}><span className="sr-only">Copiar link de cadastro pro evento</span></PremiumButton></div></article>; })}
-        </div>
+        {listing.events && listing.failed && <div role="alert" className="mt-5 rounded-2xl border border-red-400/20 bg-red-500/10 px-4 py-3 text-sm text-red-200">Não foi possível atualizar a lista de Eventos. Os dados abaixo podem estar desatualizados.</div>}
+
+        <EventsCentral
+          events={listing.events}
+          loadedAt={listing.loadedAt}
+          failed={listing.failed}
+          onRetry={() => { setListing({ events: null, loadedAt: 0, failed: false }); void loadEvents(); }}
+          onCopyLink={copyRegistrationLink}
+          onNewEvent={toggleForm}
+        />
       </div>
       {positioningBanner && bannerImageId && <BannerPositionModal imageUrl={bannerImages.find((image) => image.id === bannerImageId)?.url || ""} initialX={bannerPosition.x} initialY={bannerPosition.y} eventName={name} simuladoTitle={simulados.find((item) => item.id === simuladoId)?.title || ""} onCancel={() => setPositioningBanner(false)} onSave={(x, y) => { setBannerPosition({ x, y }); setPositioningBanner(false); setMessage("Enquadramento definido. Salve o Evento para persistir."); setIsError(false); }} />}
     </main>

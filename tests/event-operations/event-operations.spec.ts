@@ -159,7 +159,7 @@ test("manual reminder endpoint is admin-only, blocks outside scheduled status, a
   expect(adminEventRoute).toContain('requireAdmin(request)');
   expect(adminEventRoute).toContain('body.action === "send_reminder"');
   expect(adminEventRoute).toContain("eventAcceptsReminder(current)");
-  expect(adminEventRoute).toContain('sendEventReminderBatch(supabase, current, admin.id, request)');
+  expect(adminEventRoute).toContain('sendEventReminderBatch(supabase, current, admin.id, request, recentWindow)');
   expect(adminEventRoute).toContain('result.state === "blocked"');
   expect(adminEventRoute).toContain('result.state === "in_progress"');
   expect(adminEventRoute).toContain("status: 429");
@@ -199,7 +199,7 @@ test("the admin page polls while sending, to detect completion without a refresh
   expect(adminEventClient.slice(pollEffectIndex, pollEffectIndex + 200)).toContain("window.setInterval(() => void load()");
   // sendReminder sempre recarrega do servidor, sucesso ou falha — nunca
   // infere o próximo estado localmente a partir da resposta de um clique.
-  expect(adminEventClient).toContain("async function sendReminder() {");
+  expect(adminEventClient).toContain("async function sendReminder(recentWindow: ReminderWindow | null) {");
 });
 
 test("manual reminder confirmation modal informs eligible recipient count before sending", () => {
@@ -303,16 +303,16 @@ test("meus-eventos ranks active first, then scheduled by nearest starts_at, and 
 
 test("admin's joined-participants list is searchable and always sorted A→Z with a stable tiebreak", () => {
   const adminEventClient = read("app/admin/eventos/[id]/page-client.tsx");
-  expect(adminEventClient).toContain("const [existingParticipantSearch, setExistingParticipantSearch] = useState");
-  expect(adminEventClient).toContain("const sortedParticipants = useMemo(");
-  expect(adminEventClient).toContain('localeCompare(right.students?.name || "", "pt-BR", { sensitivity: "base" })');
-  expect(adminEventClient).toContain("return left.id.localeCompare(right.id);");
-  expect(adminEventClient).toContain("sortedParticipants.map((participant)");
-  // Busca é somente visual: nenhuma chamada de rede dentro do memo de busca.
-  const memoStart = adminEventClient.indexOf("const sortedParticipants = useMemo(");
-  const memoEnd = adminEventClient.indexOf("}, [participants, existingParticipantSearch]);");
-  expect(adminEventClient.slice(memoStart, memoEnd)).not.toContain("fetch(");
-  expect(adminEventClient.slice(memoStart, memoEnd)).not.toContain("adminFetch(");
+  // Lista, busca e ordenação migraram para o painel de contato compartilhado
+  // (comportamento executado em tests/event-participant-contacts.spec.ts).
+  expect(adminEventClient).toContain("<EventParticipantContacts");
+  const panel = read("app/components/events/EventParticipantContacts.tsx");
+  expect(panel).toContain('useState<ContactSort>("name")');
+  // Busca é somente visual: o memo só chama a função pura, sem rede.
+  expect(panel).toContain("useMemo(() => selectEventContacts(contacts || [], { tab, search, sort }), [contacts, tab, search, sort])");
+  const rules = read("lib/eventParticipantContacts.ts");
+  expect(rules).toContain('a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" })');
+  expect(rules).toContain("a.id.localeCompare(b.id)");
 });
 
 test("reminder email content includes event name, start date/time, Brasília timezone label, professors and a CTA", () => {

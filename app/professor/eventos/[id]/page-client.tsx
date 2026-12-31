@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowDownAZ, ArrowLeft, ArrowRight, Ban, BarChart3, Bird, CheckCircle2, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Circle, Clock3, Eye, EyeOff, FileText, Hourglass, Loader2, Medal, Minus, PlayCircle, Plus, Presentation, Radio, RotateCcw, Search, SearchX, ShieldCheck, Sparkles, Target, Trophy, Type, Unlock, UserRound, Users, X, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowDownAZ, ArrowLeft, ArrowRight, Ban, BarChart3, Bird, CheckCircle2, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Circle, Clock3, Eye, EyeOff, FileText, Hourglass, Loader2, Mail, Medal, Minus, PlayCircle, Plus, Presentation, Radio, RotateCcw, Search, SearchX, ShieldCheck, Sparkles, Target, Trophy, Type, Unlock, UserRound, Users, X, XCircle } from "lucide-react";
 import { supabase } from "@/app/lib/supabase/client";
 import { rankedParticipants } from "@/lib/eventRanking";
 import { formatRankingName } from "@/lib/formatRankingName";
@@ -15,6 +15,7 @@ import PremiumSimpleSelect from "@/app/components/ui/PremiumSimpleSelect";
 import QuestionDisplayCard from "@/app/components/questions/QuestionDisplayCard";
 import ProfessorEventBannerFrame from "./ProfessorEventBannerFrame";
 import SimuladoControlMenu from "./SimuladoControlMenu";
+import EventParticipantContacts from "@/app/components/events/EventParticipantContacts";
 
 type Tab = "overview" | "participants" | "questions" | "insights";
 type Alternative = { id: string; label: string | null; text: string | null; image_url: string | null; is_correct: boolean; order_number: number | null };
@@ -85,6 +86,7 @@ export default function ProfessorEventoClient({ id }: { id: string }) {
   const [participantFilter, setParticipantFilter] = useState("all");
   const [participantSort, setParticipantSort] = useState<"score" | "alphabetical">("score");
   const [participantPage, setParticipantPage] = useState(0);
+  const [participantView, setParticipantView] = useState<"ranking" | "contacts">("ranking");
   const [participantsPerPage, setParticipantsPerPage] = useState(DEFAULT_PARTICIPANTS_PER_PAGE);
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [previewQuestionRelationId, setPreviewQuestionRelationId] = useState<string | null>(null);
@@ -318,6 +320,20 @@ export default function ProfessorEventoClient({ id }: { id: string }) {
       </div>
     </section>}
     {activeTab === "participants" && (
+      <div className="mt-6 inline-flex flex-wrap gap-1.5 rounded-2xl border border-slate-200/90 bg-white/80 p-1.5 shadow-[0_10px_26px_rgba(15,23,42,0.04)]" aria-label="Visualização dos participantes">
+        {([["ranking", "Ranking oficial", <Trophy key="ranking" size={16} />], ["contacts", "Contato com alunos", <Mail key="contacts" size={16} />]] as const).map(([view, label, icon]) => (
+          <button key={view} type="button" aria-pressed={participantView === view} onClick={() => setParticipantView(view)} className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-[13px] font-bold transition duration-200 ${participantView === view ? "border-orange-200 bg-orange-50 text-orange-700" : "border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}>{icon}{label}</button>
+        ))}
+      </div>
+    )}
+    {activeTab === "participants" && participantView === "contacts" && (
+      <section className="mt-6" aria-label="Contato com alunos">
+        <h2 className="text-[28px] font-bold leading-[34px] tracking-[-0.035em] text-slate-950">Contato com alunos</h2>
+        <p className="mt-2 text-sm leading-5 text-slate-600">Fale individualmente com os participantes, por WhatsApp ou e-mail, conforme a situação de cada um no Evento.</p>
+        <EventParticipantContacts eventId={id} eventName={data.event.name} theme="light" />
+      </section>
+    )}
+    {activeTab === "participants" && participantView === "ranking" && (
       <section className="mt-9">
         <div className="grid items-end gap-6 sm:grid-cols-[1fr_auto]">
           <div>
