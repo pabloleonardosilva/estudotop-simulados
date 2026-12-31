@@ -2477,6 +2477,7 @@ Este comportamento **já existia** antes desta Sprint (`requireEventManager` em 
 
 **Decisão de produto (2026-09-04): o EstudoTOP NÃO envia lembretes automaticamente.** A versão anterior desta Sprint havia implementado um lembrete automático (~12h antes, via cron diário) — foi **removida por completo** antes de qualquer publicação: sem cron de lembrete, sem janela T-12h/24h, sem `source` automatic/manual, sem status `suppressed`. O `GET /api/admin/events/status-job` (cron diário) permanece existindo, mas **só** para a reconciliação de status (início/encerramento automático do Evento, seção "Operação temporal" acima) — nunca mais envia e-mail.
 
+- **Atualização de 31/12/2026:** o botão passou a se chamar "Enviar lembrete" e abre a escolha entre WhatsApp e E-mail (seção "Lembretes por WhatsApp e e-mail", ao final). As regras abaixo continuam valendo para o e-mail.
 - O envio é **exclusivamente manual**: botão "Enviar lembrete agora" em `/admin/eventos/[id]`, só Admin (a rota `app/api/professor/events/[id]/route.ts` não ganhou essa ação), só enquanto o Evento está `scheduled` (é um lembrete pré-evento; Evento já `active`, `closed` ou `archived` nunca envia por aqui).
 - Tabelas (migration ajustada nesta revisão para o modelo manual-only; **aplicada em produção em 2026-09-04**): `simulado_event_reminders` (um registro por operação/lote — `status` sending/sent/failed, contadores de destinatários, `completed_at`, `triggered_by`) e `simulado_event_reminder_recipients` (um registro por aluno, para auditoria/retry pontual). A coluna `source` e o status `suppressed` foram removidos da migration (nunca haviam sido aplicados em produção) — sem essa distinção não haveria mais que um único valor possível, então a coluna deixou de ter propósito; ver `lib/server/eventReminders.ts`.
 - Cooldown **global de 6h por Evento**, contado a partir do último lote MANUAL bem-sucedido: lido de `max(completed_at) where status = 'sent'` em `simulado_event_reminders`. Uma tentativa que falhou (`status = 'failed'`) nunca inicia cooldown.
@@ -3057,3 +3058,247 @@ A migration da Fase B foi executada pelo proprietario e verificada por leitura: 
 ## 28/12/2026 - Feedback usa a Ajuda da Coruja efetiva da tentativa
 
 O resultado do aluno passou a ler a disponibilidade da Coruja no `settings_snapshot` da tentativa, que já congela a configuração do Evento. Antes consultava somente o Simulado. Precedência e configurações não mudaram; sem migration. Detalhes: `docs/Sprint-resultados.md`, 28/12/2026.
+
+## 30/12/2026 - Contato individual com participantes por WhatsApp e e-mail (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+Admin (qualquer Evento) e professor vinculado ao Evento falam individualmente com um participante, por modais. Não há envio em massa. **Nenhuma migration, dependência ou infraestrutura nova.**
+
+**Onde fica**
+- Admin: `/admin/eventos/[id]`, seção Participantes. O painel substitui a lista "Participantes atuais" e mantém "Remover" e "Histórico preservado".
+- Professor: `/professor/eventos/[id]`, aba Participantes, opção "Contato com alunos". "Ranking oficial" continua sendo a visualização inicial, sem alteração.
+
+**Classificação** (`lib/eventParticipantContacts.ts`; calculada na leitura, sem contador persistido)
+
+| Aba | Regra |
+|---|---|
+| Inscritos | todos os participantes do Evento |
+| Concluintes | ao menos uma tentativa real `completed` com `simulado_results` (inclui encerramento por tempo) |
+| Não realizaram | nenhuma tentativa real |
+| Não concluíram | há tentativa real, mas nenhuma conclusão válida (em andamento, abandonada, expirada, desclassificada, encerrada pelo Admin ou sem resultado) |
+
+As três últimas são exclusivas entre si e somam Inscritos. Preview não conta. `counts_toward_limit` não participa da regra. Nota e aproveitamento são sempre os da tentativa oficial (`representative_attempt_id`); sem ela, a nota não é exibida. As leituras são paginadas e não param em 1.000 linhas.
+
+**WhatsApp:** abre a conversa com a mensagem editada (até 1.500 caracteres); endereço usado: ver "Endereço do WhatsApp", ao final. O envio é feito pelo operador no aplicativo; o sistema registra somente a abertura e não sabe se a mensagem foi enviada, entregue ou lida. Telefone sem código do país é tratado como brasileiro; estrangeiro exige `+` ou `00`.
+
+**E-mail:** Resend, com remetente e resposta em `estudotop@estudotop.com.br`. Assunto até 150 e mensagem até 5.000 caracteres, em texto simples (HTML escapado). O destinatário é lido do banco pelo servidor; endereço enviado pelo navegador é ignorado. Em erro, o texto permanece no modal. Sucesso significa aceito pelo provedor, não entregue. O shell de `jornadaEmailTemplates.ts` é reutilizado sem alteração.
+
+**Limites:** 5 e-mails por participante em 24 h, 60 por operador por hora; mensagem idêntica ao mesmo participante é recusada por 24 h, também pela chave de idempotência do Resend. Se os limites não puderem ser conferidos, nada é enviado.
+
+**Contato indisponível:** cadastro não ativo, ou e-mail/telefone ausente ou inválido. O botão fica desabilitado e informa o motivo.
+
+**Auditoria:** `docs/SEGURANCA_LOGS_AUDITORIA.md`. Não há tela de histórico de contatos por participante.
+
+**Limitação preexistente, não alterada:** o dashboard/ranking do professor (`GET /api/professor/events/[id]`) e `GET /api/admin/events/[id]/participants` não paginam acima de 1.000 participantes. O painel de contato não depende dessas listas.
+
+**Validação local:** TypeScript e build aprovados; ESLint sem erros (1 aviso preexistente em `ProfessorEventBannerFrame.tsx`). Regressão relacionada: 616 aprovados e 1 falha preexistente (`jornada-release-modes` 611). Resend e banco simulados: nenhum e-mail real, nenhuma escrita remota. Pendente: homologação autenticada e envio real controlado.
+
+---
+
+## 30/12/2026 — Correção: preview do Evento ilegível para o administrador
+
+**Sintoma:** em "Acompanhar Evento" → "Ver como aluno", o administrador via enunciado, alternativas, mapa de questões e Ajuda da Coruja em branco sobre fundo claro, com o menu administrativo parcialmente encoberto.
+
+**Causa raiz:** `/professor/eventos/[id]/preview` não constava em `isFocusRoute` (`app/components/AppShell.tsx`). A tela, clara e autônoma, era montada dentro do shell administrativo, e as regras de `.et-admin-dark-content` (`app/globals.css`) forçavam os textos para branco. A rota estava fora da lista desde sua criação (20/08/2026); o defeito passou a existir em 27/08/2026, com o canvas dark unificado (`18a0aa4`). Não decorre das Sprints locais em andamento.
+
+**Delimitação:** somente o preview aberto pelo Evento com perfil de administrador. O preview pelo editor do Simulado, o do professor e a execução real do aluno (`/meus-simulados/[id]`, que retorna antes do shell administrativo) não eram afetados.
+
+**Correção:** uma linha em `isFocusRoute`, restrita a `/^\/professor\/eventos\/[^/]+\/preview$/`. `globals.css`, a tela de preview, a execução do aluno, a Ajuda da Coruja e as regras de Eventos e Jornadas não foram alteradas.
+
+**Regra permanente:** toda nova rota que reutilize `app/simulados/[id]/preview/page-client.tsx` precisa constar em `isFocusRoute`.
+
+---
+
+## 30/12/2026 — Central administrativa de Eventos em Dark Premium (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Escopo:** somente a listagem `/admin/eventos`. API, detalhe do Evento, inscrição, shell e regras de negócio não foram alterados. Sem migration e sem dependência nova.
+
+**Estrutura:** cabeçalho; indicadores; pesquisa, status e ordenação; PRÓXIMO EVENTO; DEMAIS EVENTOS (ou EVENTOS, sem destaque) em cards ou lista; rodapé do shell. O formulário aberto por "Novo evento" é o mesmo e continua entre o cabeçalho e os indicadores.
+
+| Responsabilidade | Arquivo |
+|---|---|
+| Carregamento, formulário de criação e cópia do link | `app/admin/eventos/page-client.tsx` |
+| Interface da Central | `app/admin/eventos/EventsCentral.tsx` |
+| Contadores, pesquisa, ordenação e próximo evento (funções puras) | `app/admin/eventos/listing.ts` |
+| Tokens `--et-events-*` e estilos, restritos a `.et-events-hub` | `app/globals.css`, bloco final |
+
+Componentes reutilizados: `PremiumButton`, `PremiumSimpleSelect dark` e `eventStatusLabel`.
+
+**Regras da listagem:**
+
+- **Indicadores:** contam todos os Eventos por `effective_status`, antes de qualquer filtro. O clique filtra e sincroniza o seletor; um novo clique remove o filtro.
+- **Pesquisa:** nome do Evento ou do Simulado, sem diferenciar caixa ou acentos, no navegador e sem nova requisição.
+- **Ordenação:** "Mais recentes" e "Mais antigos" usam `created_at`. "Próximas aplicações" traz os futuros do mais próximo ao mais distante, depois os em andamento e, por fim, os demais. Empates usam `created_at` e `id`.
+- **Próximo evento:** o de status `scheduled` com início futuro mais próximo, dentro dos filtros ativos. Não se repete em Demais eventos; sem candidato, a seção não aparece.
+- **Duração:** é o campo `duration_minutes` do Evento, como antes. Não é o tempo de prova do Simulado.
+- **Falha de carregamento:** mostra erro com "Tentar novamente"; nunca uma lista vazia. Antes, a falha deixava a página sem nenhum aviso.
+- **Link:** a corrente copia o link de cadastro, como antes. A confirmação passou do aviso no topo para o próprio botão; erros continuam no topo.
+
+**Responsividade:** as colunas respondem à largura do conteúdo (container query), porque a sidebar muda a área útil. Dois cards por linha a partir de 640px de conteúdo, um abaixo disso. A lista vira tabela a partir de 980px e, abaixo, linhas empilhadas com as mesmas informações.
+
+**Testes:** `tests/events-central-ui.spec.ts` (regras puras e tela real com AppShell, rede interceptada, nove resoluções; exige `npm run build` antes). `tests/professor-management/professor-management.spec.ts` teve um caso atualizado: ele fixava o texto e o markup do card antigo; as mesmas garantias (contagem com zero, Gerenciar e copiar link) agora apontam para a Central.
+
+**Limitações:** o status é o calculado pelo servidor no carregamento; com a página aberta, ele só muda ao recarregar, como antes. A homologação autenticada no ambiente real depende do proprietário.
+
+---
+
+## 31/12/2026 — Gerenciamento individual do Evento em Dark Premium (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Escopo:** somente a interface de `/admin/eventos/[id]`. APIs, regras, ações por status e a tela do professor não mudaram.
+
+**Estrutura:** cabeçalho (código, título, link público com cópia, "Editar dados", ações e lembrete); indicadores Inscritos, Concluintes, Não realizaram e Não concluíram, que são as antigas abas; painel Participantes; painel Adicionar participante.
+
+| Responsabilidade | Arquivo |
+|---|---|
+| Página, ações, indicadores e inclusão | `app/admin/eventos/[id]/page-client.tsx` |
+| Lista de participantes (compartilhada com o professor) | `app/components/events/EventParticipantContacts.tsx` |
+| Tokens `--et-event-*` e estilos, restritos a `.et-event-detail` | `app/globals.css`, bloco final |
+
+**Regras para manutenção:**
+
+- A prop opcional `tab` entrega o controle da aba à página do Admin. Sem ela, o componente mostra as próprias abas, como na tela do professor.
+- Não aplicar `container-type`, `transform`, `filter` ou `isolation` a ancestrais dos modais: isso prenderia os elementos `position: fixed`. As container queries ficam só em volta dos indicadores e das listas.
+
+**Testes:** `tests/event-detail-ui.spec.ts` (tela real com AppShell, rede interceptada, nove larguras; exige `npm run build` antes).
+
+---
+
+## 31/12/2026 — Lembretes por WhatsApp e e-mail (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Fluxo:** "Enviar lembrete" abre a escolha do canal. Cancelar não tem efeito. O botão aparece nas mesmas condições de antes: Admin, Evento agendado e com Simulado.
+
+**E-mail:** mesmo conteúdo e mesmo intervalo mínimo. O cartão leva à confirmação já existente, que ganhou o filtro de lembrete recente (seção "Histórico individual de lembretes"). Durante o intervalo de 6 horas ou um envio em andamento, só o cartão de e-mail fica desabilitado.
+
+**WhatsApp:** abre conversas preenchidas, uma por vez. **O Admin precisa pressionar "Enviar" em cada uma.** O sistema não envia mensagens nem verifica se foram enviadas, entregues ou lidas; o envio só é registrado quando o Admin o confirma.
+
+| Responsabilidade | Arquivo |
+|---|---|
+| Destinatários, personalização, prévia e fila (sem React) | `lib/eventWhatsAppReminder.ts` |
+| Preparação, somente leitura e exclusiva do Admin | `GET /api/admin/events/[id]/whatsapp-reminder` |
+| Dados comuns aos dois canais | `loadReminderContent` em `lib/server/eventReminders.ts` |
+| Texto da mensagem | `eventReminderWhatsAppText` em `lib/email/studentRegistrationTemplates.ts` |
+| Escolha do canal, prévia, andamento e resumo | `app/admin/eventos/[id]/ReminderDialog.tsx` |
+
+**Destinatários:** cadastro ativo, mesmo sem e-mail. Cada canal depende só do próprio contato; o lote de e-mail continua exigindo e-mail. Telefone ausente ou inválido fica fora e é listado. Telefone usado por mais de um participante também fica fora, porque a mensagem é nominal; o contato individual continua disponível.
+
+**Mensagem:** pode ser editada só para aquele envio e restaurada. `{primeiro_nome}` é trocado por participante. Nada é salvo no banco nem no navegador.
+
+**Fila:**
+
+- A primeira conversa abre no clique. As seguintes seguem a modalidade escolhida antes de iniciar: **manual** (padrão), só por clique, sem nenhum temporizador; ou **automática**, a cada 10, 15, 20 ou 30 segundos.
+- Os itens de pausa abaixo valem só para a automática.
+- Pausar cancela a próxima abertura; retomar recomeça o intervalo. "Abrir próximo agora" durante a pausa mantém a pausa.
+- "Pular próximo" tira da fila quem ainda não foi aberto; "Pular participante" registra que a conversa aberta não foi enviada. Nenhum dos dois abre outra conversa nem altera a contagem em curso. Clique duplo age uma só vez.
+- Se o navegador bloquear a abertura, a conversa não é contada, a fila para e o Admin segue por "Abrir próxima conversa".
+- Fechar o modal com envio ativo pede confirmação. Sair da página interrompe tudo.
+- Se o navegador suspender a aba, no máximo uma conversa abre na volta.
+
+**Auditoria:** cada abertura, confirmação, destinatário pulado e falha de abertura é registrada, sem telefone nem mensagem (seção "Histórico individual de lembretes").
+
+**Limitações:**
+
+- O Chromium bloqueia, por padrão, aberturas sem clique: verificado em 31/12/2026, a segunda conversa foi bloqueada aos 10 segundos. Para a sequência automática seguir sozinha, o Admin precisa permitir pop-ups do site. No avanço manual cada abertura acontece no clique.
+- Cada conversa aberta pode tirar o foco da página do Evento.
+- Não há intervalo mínimo obrigatório entre dois envios por WhatsApp. O filtro de lembrete recente, marcado por padrão, evita repetir quem já teve o envio confirmado.
+
+**Testes:** `tests/event-whatsapp-reminder.spec.ts` (regras, fila com relógio simulado, rota e lote de e-mail) e `tests/event-detail-ui.spec.ts` (tela, sete larguras). O bloqueio real foi verificado à parte, com o WhatsApp interceptado.
+
+### Endereço do WhatsApp: emojis e guias (31/12/2026)
+
+Vale para os lembretes e para o contato individual: os dois usam `buildWhatsAppLink` (`lib/eventParticipantContacts.ts`).
+
+**Emojis trocados por U+FFFD:** a mensagem saía correta do sistema. O `wa.me` responde com um redirecionamento em que cada emoji já vem como `%EF%BF%BD`; acentos, quebras de linha, `*` e `_` não são afetados. O link passou a apontar direto para o destino final:
+
+| Dispositivo | Endereço |
+|---|---|
+| Computador | `https://web.whatsapp.com/send/?phone=...&text=...` |
+| Celular e tablet | `https://api.whatsapp.com/send/?phone=...&text=...`, que o aplicativo reconhece |
+
+Medido em 31/12/2026 com a mensagem completa, sem login: nesses dois endereços o texto entregue ao WhatsApp Web e ao aplicativo (`whatsapp://send`) é idêntico ao original; com `wa.me`, chega corrompido. A página `api.whatsapp.com` pode exibir U+FFFD na prévia que ela mesma desenha; o texto repassado ao aplicativo não é afetado.
+
+**Não voltar a usar `wa.me` com texto.**
+
+**Uma única guia para todas as conversas: não é possível com o WhatsApp Web.** As páginas do WhatsApp enviam `Cross-Origin-Opener-Policy: same-origin-allow-popups`. Ao carregá-las, o navegador corta o vínculo com a página de origem e apaga o nome da janela, então `window.open` com nome fixo abre outra guia. Medido em Chromium, Chrome e Edge (tabela abaixo). Pelo mesmo motivo o sistema não consegue fechar a guia nem saber se ela foi fechada. Cada conversa continua em guia própria, que o Admin pode fechar depois de enviar.
+
+| Alternativa (duas aberturas seguidas) | Resultado nos três navegadores |
+|---|---|
+| WhatsApp Web direto, `wa.me` ou `api.whatsapp.com`, em janela nomeada | Nova guia; a referência passa a `closed = true` e o nome da janela fica vazio |
+| Referência guardada da janela | Nova guia; `closed = true` com a guia ainda aberta |
+| Janela nossa em branco, depois direcionada ao WhatsApp | Nova guia; o vínculo se perde ao carregar o WhatsApp |
+| Link com `target` nomeado e `rel="opener"` | Nova guia |
+| O mesmo COOP na nossa página | Nova guia: a política exige a mesma origem |
+| WhatsApp em `iframe` | Recusado: `X-Frame-Options: DENY` |
+| Controle: página comum, sem COOP | Guia reutilizada |
+| Controle: a mesma página comum com o COOP do WhatsApp | Nova guia |
+| Laboratório: WhatsApp Web com o COOP retirado da resposta | Guia reutilizada |
+
+Os três últimos casos isolam o COOP como causa. Ele é definido pelo WhatsApp e não pode ser alterado pelo sistema.
+
+**Alternativa operacional:** avanço manual, fechando cada guia depois do envio. Duas hipóteses não foram testadas: o aplicativo do WhatsApp para Windows e o WhatsApp Web instalado como aplicativo do navegador (o manifesto dele declara `launch_handler: focus-existing`). Ambas exigem instalação no computador do operador.
+
+## 31/12/2026 — Histórico individual de lembretes (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Objetivo:** saber quem já recebeu lembrete deste Evento, por qual canal, quando e por quem, em qualquer navegador ou computador, e evitar repetições.
+
+**Sem migration.** Os registros existentes bastam:
+
+| Canal | Fonte |
+|---|---|
+| E-mail | `simulado_event_reminder_recipients` (situação e horário) e `simulado_event_reminders.triggered_by` (operador) |
+| WhatsApp | `security_event_logs`, com `metadata.source = "event_reminder"` |
+
+**O que conta como lembrete:**
+
+| Situação | Conta? |
+|---|---|
+| E-mail aceito pelo provedor | Sim |
+| Envio por WhatsApp confirmado pelo operador | Sim |
+| Conversa aberta, pulado, falha de abertura, falha de e-mail | Não |
+| Contato individual (botões da lista) | Não |
+
+"Aceito" e "confirmado" não significam entregue nem lido.
+
+**Confirmação no WhatsApp:** "Confirmar envio e avançar" registra a última conversa aberta e abre a próxima no mesmo clique. A sequência automática continua sem confirmar nada: quem não foi confirmado fica em "Aguardando confirmação". Quem foi pulado depois de aberto não volta a pedir confirmação. Um envio interrompido pode ser confirmado depois, por até 24 horas, na abertura do diálogo; vale o horário da confirmação. Uma trava curta após cada abertura e cada confirmação evita confirmar a pessoa errada com clique duplo.
+
+**Filtro "Não incluir participantes com lembrete recente":** marcado por padrão, com 6, 24 (padrão) ou 48 horas ou "Desde o primeiro lembrete deste Evento", que exclui todos os que já receberam. Usa somente o histórico do canal escolhido. Desmarcar reinclui essas pessoas, mas não quem está sem telefone válido, com telefone compartilhado ou com cadastro inelegível. No e-mail, o servidor decide na hora do envio (`recent_window` em `send_reminder`); os números da tela são prévia. As 6 horas mínimas entre lotes de e-mail nunca são contornadas.
+
+**Acompanhamento durante o envio:** contadores de pendentes, conversas abertas, aguardando confirmação, confirmados, pulados e falhas de abertura; cartões do participante atual e do próximo; e "Acompanhar participantes", com a situação de cada um. Tudo sai da mesma fila (`items` em `createWhatsAppReminderQueue`). Um participante aberto e depois pulado conta nos dois totais.
+
+**Lista de participantes (Admin):** último lembrete com canal, data e horário; o clique abre o histórico em abas de E-mail e WhatsApp. O professor não vê essa informação. Se o histórico não carregar, a tela avisa em vez de afirmar que não houve lembrete.
+
+| Responsabilidade | Arquivo |
+|---|---|
+| Regras de contagem e janelas (sem React) | `lib/eventReminderHistory.ts` |
+| Leitura e gravação | `lib/server/eventReminderHistory.ts` |
+| Consulta (Admin) | `GET /api/admin/events/[id]/reminder-history` |
+| Registro do WhatsApp (Admin) | `POST /api/admin/events/[id]/whatsapp-reminder` |
+| Filtro, nota da lista e histórico | `app/admin/eventos/[id]/ReminderHistory.tsx` |
+
+**Segurança e duplicidade:** o servidor exige Admin e confere se o participante pertence ao Evento. O `id` do registro deriva de Evento, participante, envio e ação; repetições colidem na chave primária e não duplicam. Telefone e mensagem não são gravados.
+
+**Limitações:**
+
+- A confirmação é uma declaração do operador; o sistema não a verifica.
+- Envios por WhatsApp anteriores a esta entrega não têm confirmação e não aparecem como lembrete. E-mails anteriores aparecem.
+- Apagar `security_event_logs` apaga o histórico do WhatsApp (avaliação em `docs/SEGURANCA_LOGS_AUDITORIA.md`).
+
+**Testes:** `tests/event-whatsapp-reminder.spec.ts`, `tests/event-detail-ui.spec.ts` e `tests/event-operations/event-operations.spec.ts`.
+
+---
+
+## 31/12/2026 — Inscrições: encerramento respeitado por todos os mecanismos (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Regra (inalterada, seções 7, 8, 9, 19 e 20):** Agendado e Em andamento permitem inscrição; Encerrado (manual ou por horário) e Arquivado bloqueiam; Reaberto volta a permitir. O início do Evento não encerra inscrições. A fonte é `effectiveEventStatus()`, calculada a cada requisição, sem depender da rotina diária.
+
+**Divergências corrigidas:**
+
+1. **Hotmart** (`app/lib/server/hotmart/processor.ts`, `grantEvent`): consultava o status gravado e ignorava `ends_at` até a rotina diária. Agora usa o status efetivo. Evento fechado mantém a compra em `pending_destination`; depois da reabertura, o reprocessamento autorizado concede o acesso.
+2. **Encerramento durante o cadastro:** `POST /api/auth/register` seguia como cadastro comum sem avisar. Agora responde 409 `EVENT_REGISTRATION_CLOSED`, e `/cadastro` só prossegue sem Evento se o usuário escolher "Prosseguir com cadastro comum" (conta em análise, sem vínculo). O mesmo vale para a confirmação do código, que continua válido se o Evento for reaberto. Se o Evento encerrar no instante em que a conta é criada, a conta é preservada, o vínculo não é gerado e o aluno é informado (`event_enrolled: false`).
+3. **Página pública encerrada:** sem formulário; mostra "Inscrições encerradas" e "Já sou participante".
+
+**"Já sou participante":** `PUT /api/events/[slug]?participante=1` exige autenticação e só confere o vínculo ativo da própria conta. Nunca cria inscrição, mesmo se o Evento tiver sido reaberto. Sem sessão, leva a `/login?event=<slug>&participante=1`, que volta ao Evento. Conta sem vínculo recebe mensagem neutra. Acesso bloqueado e liberação de resultados seguem as regras existentes.
+
+**Login após confirmar o link com o Evento já encerrado:** `POST /api/events/join` recusa, descarta a intenção e o login leva à página do Evento, que informa a não inscrição.
+
+**Prévia da reconciliação de compradores** (`buyerReconciliation.ts`): usa o mesmo status efetivo da concessão. Com o Evento encerrado ou arquivado, a inserção fica bloqueada e a compra aparece em "Revisão necessária", com o motivo, em vez de "Pronto para inserir". Depois da reabertura, volta a "Pronto para inserir".
+
+**Testes:** `tests/event-registration-states.spec.ts` (rotas e processador reais, banco em memória) e `tests/event-registration-closed-ui.spec.ts` (telas reais, rede fictícia; exige build). Em `tests/event-detail-ui.spec.ts`, os dois testes de confirmação e avanço dos lembretes passaram a aguardar a gravação aparecer na tela antes de avançar o relógio simulado; o código dos lembretes não mudou.

@@ -1,5 +1,104 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 31/12/2026 — Fechamento das Sprints de 30 e 31/12/2026 (commits e push único para `main` autorizados)
+
+- **Escopo:** as nove entregas descritas abaixo, sobre a base `135047e`: seleção e criação de questões no Simulado; preview do Evento e Coruja animada; Central e gerenciamento de Eventos; contato individual; lembretes e histórico; inscrições e Hotmart.
+- **Migrations:** nenhuma migration foi criada ou alterada nesta Sprint. Sem mudança em dependências, variáveis de ambiente, `vercel.json`, assets, RLS ou grants. As tabelas usadas já existiam.
+- **Validação integrada:** TypeScript, build e `git diff --check` sem erros. ESLint sem erro novo por arquivo e regra (56 nos arquivos alterados, contra 69 na base). Suíte local completa: 1.459 aprovados, 3 desativados e 2 falhas conhecidas.
+- **Falhas conhecidas:**
+  - `tests/jornada-release-modes.spec.ts:611`: teste desatualizado. Compara a API do aluno com o HEAD esperando a ausência de campos que passaram a existir nele com o commit `271b689`. Não é regressão e não foi alterado.
+  - `tests/question-presentation-mode.spec.ts:1664`: depende da working tree. Lista arquivos pendentes no Git e só passa com ela limpa.
+- **Não executado:** as suítes que dependem de banco ou servidor (cadastros, Banco de Questões, importação por IA, política de senha e integridade de contas), para não gerar dados reais. Colagem real no PowerPoint segue desativada por padrão.
+- **Homologação funcional pendente (proprietário):** nenhuma das entregas foi homologada por completo no ambiente autenticado. Conferir: seleção e criação de questões; preview como aluno e saída; Central e gerenciamento de Eventos; contato individual e lembretes, com destinatários autorizados; página pública encerrada, "Já sou participante" e cadastro com Evento encerrado; prévia da reconciliação Hotmart.
+- **Limitações aceitas:**
+  - o WhatsApp Web não permite reutilizar a mesma guia (isolamento do navegador, COOP);
+  - confirmar um envio por WhatsApp é declaração do operador, sem garantia de entrega ou leitura; no e-mail, "aceito" é do provedor;
+  - o histórico de lembretes por WhatsApp depende da retenção de `security_event_logs`;
+  - a lista de destinos para vincular produto Hotmart ainda usa o status gravado (`docs/Sprint-integracao-hotmart.md`, 31/12/2026);
+  - o preview ainda difere da execução real nos pontos listados em `docs/Sprint-simulados.md`, 30/12/2026.
+- **Deploy:** automático pela Vercel a partir do push. O resultado fica no status do commit no GitHub (contexto "Vercel") e no relatório de fechamento; este registro, anterior ao push, não o comprova.
+- **Risco considerado:** publicação com Evento em andamento. Rotas do aluno, correção, cronômetro e regras de liberação não mudaram; em `/meus-simulados/[id]`, a única alteração é a palavra `export`.
+- **Rollback:** promover na Vercel o deployment de `135047e` ou reverter os commits; não envolve banco. Exige autorização.
+
+## 31/12/2026 — Divergências nas inscrições dos Eventos (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** a Hotmart respeita o término por horário, na concessão e na prévia da reconciliação de compradores; o cadastro iniciado por um Evento que encerra não vira cadastro comum sem escolha do usuário; a página pública encerrada mostra o aviso e "Já sou participante", que só valida vínculo existente.
+- **Banco:** nenhuma mudança.
+- **Validação:** TypeScript, ESLint e build sem erros; testes novos aprovados; regressão relacionada com uma falha antiga e alheia (`jornada-release-modes.spec.ts`, comparação com o HEAD). Dados fictícios; nenhuma inscrição, compra ou mensagem real.
+- **Pendências:** homologação do proprietário.
+- **Rollback:** reverter os arquivos da entrega; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
+
+## 31/12/2026 — Histórico individual de lembretes do Evento (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** a lista de participantes mostra o último lembrete e abre o histórico por canal. No WhatsApp, "Confirmar envio e avançar" registra o envio; conversa aberta não conta. Os dois canais deixam de fora, por padrão, quem recebeu lembrete nas últimas 24 horas (6 h, 48 h ou desde o primeiro, à escolha).
+- **Consolidação:** o WhatsApp deixou de exigir e-mail cadastrado; o avanço entre conversas passou a ser manual por padrão, com opção automática de 10, 15, 20 ou 30 segundos; o envio mostra a situação de cada participante. Emojis conferidos no destino real. Reutilizar a guia do WhatsApp segue impossível, com as medições registradas.
+- **Banco:** nenhuma mudança. O e-mail usa as tabelas de lembrete já existentes; o WhatsApp usa `security_event_logs`, que não pode ser apagada sem perder esse histórico.
+- **Validação:** TypeScript, ESLint e build sem erros; regressão local sem falha nova (duas falhas antigas, alheias). Dados fictícios; nenhum e-mail ou mensagem real enviado.
+- **Pendências:** homologação do proprietário.
+- **Rollback:** reverter os arquivos da entrega; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
+
+## 31/12/2026 — Lembretes do Evento por WhatsApp ou e-mail (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** "Enviar lembrete" abre a escolha do canal. O WhatsApp é individual e assistido: abre uma conversa preenchida por vez e o Admin envia cada mensagem. O e-mail continua com a mesma confirmação, conteúdo, destinatários e intervalo de 6 horas.
+- **Correção após a homologação do envio real:** emojis chegavam como U+FFFD por causa do redirecionamento do `wa.me`; o link agora vai direto ao WhatsApp Web (computador) ou a `api.whatsapp.com` (celular), também no contato individual. Reutilizar a mesma guia não é possível: a política de segurança do WhatsApp impede.
+- **Banco:** nenhuma mudança; preparar o WhatsApp é somente leitura e cada abertura usa a auditoria já existente.
+- **Validação:** TypeScript, ESLint e build sem erros; testes novos aprovados; bloqueio real de pop-up verificado no Chromium com `wa.me` interceptado. Nenhum e-mail ou mensagem real enviado.
+- **Pendências:** homologação do proprietário, com participantes autorizados.
+- **Rollback:** reverter os arquivos da entrega; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
+
+## 31/12/2026 — Gerenciamento individual do Evento em Dark Premium (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** `/admin/eventos/[id]` ganhou cabeçalho com barra de ações, indicadores que funcionam como filtros e painéis de participantes e de inclusão.
+- **Preservado:** APIs, ações por status, formulários de edição e reabertura, contato individual e a tela do professor.
+- **Pendências:** homologação visual do proprietário.
+- **Rollback:** reverter `app/admin/eventos/[id]/page-client.tsx`, a prop `tab` de `EventParticipantContacts.tsx` e o bloco `.et-event-detail` de `app/globals.css`; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
+
+## 30/12/2026 — Central administrativa de Eventos redesenhada em Dark Premium (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** `/admin/eventos` ganhou indicadores por status que funcionam como filtros, pesquisa, seletor de status, ordenação, destaque do próximo evento, visualização em cards ou lista e estados de carregamento, vazio e erro.
+- **Preservado:** API, rotas, status, fuso, contagem de participantes, link de cadastro e formulário de criação.
+- **Pendências:** homologação visual e funcional do proprietário.
+- **Rollback:** reverter `app/admin/eventos/page-client.tsx`, o bloco final de `app/globals.css` e os arquivos novos; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 30/12/2026.
+
+## 30/12/2026 — Preview com a Coruja animada e saída para a tela de origem (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** o preview reutiliza o `OwlHelpFlyingPrompt` do aluno, após 10 segundos na questão; o card lateral foi removido; "Sair do preview" volta ao Evento ou ao editor, conforme a origem.
+- **Execução real:** inalterada; o arquivo recebeu somente a palavra `export`.
+- **Pendências:** homologação do proprietário.
+- **Rollback:** reverter os três arquivos da entrega; não envolve banco.
+- **Detalhes:** `docs/Sprint-simulados.md`, 30/12/2026.
+
+## 30/12/2026 — Preview do Evento ilegível para o administrador: corrigido (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Causa raiz:** `/professor/eventos/[id]/preview` não constava em `isFocusRoute` do `AppShell` e recebia o tema Dark Premium administrativo.
+- **Correção:** uma linha em `app/components/AppShell.tsx`. Limitada ao preview administrativo; a execução dos alunos reais não era afetada.
+- **Pendências:** homologação do proprietário.
+- **Rollback:** remover a linha; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 30/12/2026.
+
+## 30/12/2026 — Seleção e criação de questões do Simulado unificadas com o Banco (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** filtros e tags compartilhados, vinculadas fora da lista, "Adicionar ao Simulado" por questão, modais dark de modelo e criação manual com o editor padrão.
+- **Base:** `main` em `135047e`, com a Sprint de contato com participantes ainda sem commit, preservada.
+- **"Usar como modelo":** regra única, a do Banco de Questões, em Banco, Revisar, Criador Manual e Simulado (autorizada em 30/12/2026).
+- **Pendências:** homologação do proprietário.
+- **Rollback:** reverter os arquivos da entrega; não envolve banco.
+- **Detalhes e validação:** `docs/Sprint-simulados.md`, 30/12/2026.
+
+## 30/12/2026 — Contato individual com participantes de Eventos (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- **Entrega:** Admin e professor vinculado contatam participantes, um a um, por WhatsApp ou e-mail, com as abas Inscritos, Concluintes, Não realizaram e Não concluíram.
+- **Base:** `main` em `135047e`, worktree limpa.
+- **Validação:** TypeScript e build aprovados; ESLint sem erros; 616 testes aprovados e 1 falha preexistente (`jornada-release-modes` 611). Nenhum e-mail real enviado e nenhum dado remoto alterado.
+- **Pendências:** homologação visual e funcional do proprietário; envio real controlado.
+- **Rollback:** reverter os arquivos da entrega; não envolve banco.
+- **Detalhes:** `docs/Sprint-evento-de-simulado.md`, 30/12/2026.
+
 ## 28/12/2026 — Integridade do feedback: Ajuda da Coruja e saídas da tela (sem migration; commit e push em `main` autorizados, com deploy automático da Vercel)
 
 - **Base:** `main` em `636d4a4`, worktree limpa.
