@@ -37,7 +37,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   }
   if (!intent || !event) return NextResponse.json({ ok: false, message: "Link de confirmação inválido ou expirado." }, { status: 400 });
   const status = effectiveEventStatus(event);
-  if (status === "closed" || status === "archived") return NextResponse.json({ ok: false, message: "Este Evento não aceita novas participações." }, { status: 409 });
+  if (status === "closed" || status === "archived") return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
 
   // O token deste link já comprova posse de intent.email (hash comparado,
   // uso único, expiração). "Existe em students" sozinho NÃO prova que a

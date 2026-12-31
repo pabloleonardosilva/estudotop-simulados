@@ -12,6 +12,8 @@ type EventInfo = { name: string; status: string; starts_at: string; ends_at: str
 type ConfirmationState = "confirmation_email_sent" | "confirmation_pending";
 declare global { interface Window { grecaptcha?: { ready(callback: () => void): void; execute(siteKey: string, options: { action: string }): Promise<string> } } }
 
+const PARTICIPATION_NOT_FOUND = "Não há inscrição ativa neste Evento para a conta conectada. Nenhuma inscrição foi realizada.";
+
 function maskEmail(value: string) {
   const [local, domain] = value.split("@");
   if (!local || !domain) return value;
@@ -27,7 +29,11 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [captchaReady, setCaptchaReady] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [participantMessage, setParticipantMessage] = useState("");
   const recaptchaSiteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || "";
+  const loginPath = `/login?event=${encodeURIComponent(slug)}&participante=1`;
+  const registrationsClosed = event?.status === "closed" || event?.status === "archived";
 
   const loadEvent = useCallback(async () => {
     setLoading(true);
@@ -49,6 +55,12 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
     }
   }, [slug]);
 
+  const showClosed = useCallback(() => {
+    setSent(false);
+    setMessage("");
+    setEvent((current) => current ? { ...current, status: "closed" } : current);
+  }, []);
+
   useEffect(() => {
     const timer = window.setTimeout(() => void loadEvent(), 0);
     return () => window.clearTimeout(timer);
@@ -57,10 +69,13 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
     const timer = window.setTimeout(async () => {
       try {
         const { data: auth } = await supabase.auth.getSession();
-        if (!auth.session || new URLSearchParams(window.location.search).has("token")) return;
-        const response = await fetch(`/api/events/${slug}`, { method: "PUT", headers: { Authorization: `Bearer ${auth.session.access_token}` } });
+        const query = new URLSearchParams(window.location.search);
+        if (!auth.session || query.has("token")) return;
+        const participantOnly = query.get("participante") === "1";
+        const response = await fetch(`/api/events/${slug}${participantOnly ? "?participante=1" : ""}`, { method: "PUT", headers: { Authorization: `Bearer ${auth.session.access_token}` } });
         const json = await response.json().catch(() => ({}));
         if (response.ok && json.ok && json.event_id) router.replace(`/meus-eventos/${json.event_id}`);
+        else if (participantOnly) setParticipantMessage(PARTICIPATION_NOT_FOUND);
       } catch {
         // Verificação silenciosa de vínculo já existente — falha de rede aqui não deve travar a tela pública.
       }
@@ -75,6 +90,7 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
       try {
         const response = await fetch(`/api/events/${slug}/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
         const json = await response.json().catch(() => ({}));
+        if (json.code === "EVENT_REGISTRATION_CLOSED") return showClosed();
         if (!response.ok || !json.ok) return setMessage(json.message || "Link de confirmação inválido ou expirado.");
         // A intenção já foi validada com segurança pelo backend (token de uso
         // único hash-comparado). Comparamos o e-mail dela com uma sessão
@@ -99,7 +115,32 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [router, slug]);
+  }, [router, showClosed, slug]);
+
+  async function accessAsParticipant() {
+    setChecking(true);
+    setParticipantMessage("");
+    try {
+      const { data: auth } = await supabase.auth.getSession();
+      if (!auth.session) return router.push(loginPath);
+      const response = await fetch(`/api/events/${slug}?participante=1`, { method: "PUT", headers: { Authorization: `Bearer ${auth.session.access_token}` } });
+      const json = await response.json().catch(() => ({}));
+      if (response.ok && json.ok && json.event_id) return router.push(`/meus-eventos/${json.event_id}`);
+      setParticipantMessage(response.status >= 500 ? "Não foi possível verificar sua participação agora. Tente novamente." : PARTICIPATION_NOT_FOUND);
+    } catch {
+      setParticipantMessage("Não foi possível verificar sua participação agora. Verifique sua conexão e tente novamente.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function switchAccount() {
+    setChecking(true);
+    const { error } = await supabase.auth.signOut();
+    setChecking(false);
+    if (error) return setParticipantMessage("Não foi possível encerrar a conta conectada neste navegador. Tente novamente.");
+    router.push(loginPath);
+  }
 
   async function requestConfirmation() {
     setSending(true); setMessage("");
@@ -119,6 +160,7 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
     try {
       const response = await fetch(`/api/events/${slug}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, captcha_token: captchaToken }) });
       const json = await response.json().catch(() => ({}));
+      if (json.code === "EVENT_REGISTRATION_CLOSED") return showClosed();
       if (!response.ok || !json.ok) return setMessage(json.message || "Não foi possível continuar.");
       const confirmationState = json.state as ConfirmationState | undefined;
       if (confirmationState !== "confirmation_email_sent" && confirmationState !== "confirmation_pending") {
@@ -171,18 +213,28 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
       <div className="relative">
         <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl border border-orange-400/20 bg-orange-500/10 text-orange-300 shadow-[0_0_24px_rgba(249,115,22,0.12)]"><CalendarClock size={24} /></span>
         {loading ? <p className="mt-6 text-slate-400">Carregando Evento...</p> : event ? <>
-          <p className="mt-6 text-xs font-black uppercase tracking-[0.22em] text-orange-400">Inscrição para o Simulado</p>
+          <p className="mt-6 text-xs font-black uppercase tracking-[0.22em] text-orange-400">{registrationsClosed ? "Inscrições encerradas" : "Inscrição para o Simulado"}</p>
           <h1 className="mt-2 text-3xl font-black tracking-tight sm:text-4xl">{event.name}</h1>
           <p className="mt-3 text-sm text-slate-400">
             <span className="text-slate-300">Início:</span> {new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(new Date(event.starts_at))}
             <span className="mx-2 text-slate-600">·</span>
             <span className="font-semibold text-orange-300">Horário de Brasília</span>
           </p>
-          <form onSubmit={submit} className="mt-8 space-y-4">
+          {registrationsClosed ? <div className="mt-8 space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-5">
+              <p className="font-semibold text-white">O período de inscrições deste Evento foi encerrado.</p>
+              <p className="mt-2 text-sm leading-6 text-slate-400">Se você já está inscrito, entre com sua conta para acessar o Evento.</p>
+            </div>
+            <PremiumButton type="button" variant="dark-primary" className="w-full shadow-lg shadow-orange-500/20" disabled={checking} onClick={() => void accessAsParticipant()}>{checking && <Loader2 size={16} className="animate-spin" />} Já sou participante</PremiumButton>
+          </div> : <form onSubmit={submit} className="mt-8 space-y-4">
             <PremiumInput className="text-base sm:text-sm" variant="jornada" label="Seu e-mail" icon={<Mail size={16} />} type="email" required value={email} onChange={(change) => setEmail(change.target.value)} />
             <PremiumButton type="submit" variant="dark-primary" className="w-full shadow-lg shadow-orange-500/20" disabled={sending}>{sending && <Loader2 size={16} className="animate-spin" />} Continuar</PremiumButton>
             <p className="text-center text-[10px] uppercase tracking-[0.12em] text-slate-500">Este site é protegido pelo reCAPTCHA.</p>
-          </form>
+          </form>}
+          {participantMessage && <div role="status" className="mt-5 rounded-xl border border-amber-300/20 bg-amber-400/10 p-4 text-sm leading-6 text-amber-100">
+            <p>{participantMessage}</p>
+            {participantMessage === PARTICIPATION_NOT_FOUND && <button type="button" disabled={checking} onClick={() => void switchAccount()} className="mt-2 font-semibold text-orange-300 underline-offset-4 hover:underline disabled:opacity-60">Entrar com outra conta</button>}
+          </div>}
         </> : <div className="mt-6">
           <p className="text-sm leading-6 text-slate-300">{message || "Não foi possível carregar este Evento."}</p>
           <PremiumButton type="button" variant="dark-primary" className="mt-5 w-full" onClick={() => void loadEvent()}>Tentar novamente</PremiumButton>

@@ -3,6 +3,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
+import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
 import { HotmartProductionCatalogError, type HotmartProductionSale } from "./productionCatalog";
 import { evaluateHotmartJornadaCommercialDates, processHotmartEvent, reprocessHotmartTransaction } from "./processor";
 import { recordHotmartHistory } from "./history";
@@ -85,11 +86,15 @@ function chunk<T>(items: T[], size: number) {
 
 const enrollmentLabels: Record<string, string> = { active: "ativo", paused: "pausado", expired: "expirado", cancelled: "cancelado" };
 
+function getEventBlockedReason(status: string) {
+  return ["scheduled", "active"].includes(status) ? null : "O Evento vinculado não está agendado nem ativo.";
+}
+
 export function getImportBlockedReason(context: Pick<ReconciliationContext, "mapping" | "destination">) {
   if (context.mapping.status !== "active") return "O vínculo está inativo ou arquivado. Ative-o para inserir compradores.";
   if (!context.destination) return "O destino vinculado não foi encontrado.";
   if (context.destination.type === "jornada" && context.destination.status !== "published") return "A Jornada vinculada não está publicada. Publique-a para inserir compradores.";
-  if (context.destination.type === "event" && !["scheduled", "active"].includes(context.destination.status)) return "O Evento vinculado não está agendado nem ativo.";
+  if (context.destination.type === "event") return getEventBlockedReason(context.destination.status);
   return null;
 }
 
@@ -100,9 +105,9 @@ export async function loadHotmartReconciliationContext(supabase: SupabaseClient,
     if (error) throw error;
     if (data) destination = { type: "jornada", id: data.id, name: data.title, status: data.status, durationDays: Number(data.duration_days || Number(data.duration_months || 0) * 30) };
   } else if (mapping.destination_type === "event" && mapping.event_id) {
-    const { data, error } = await supabase.from("simulado_events").select("id,name,status,starts_at,ends_at").eq("id", mapping.event_id).maybeSingle();
+    const { data, error } = await supabase.from("simulado_events").select("id,name,status,starts_at,ends_at,started_at,simulado_id").eq("id", mapping.event_id).maybeSingle();
     if (error) throw error;
-    if (data) destination = { type: "event", id: data.id, name: data.name, status: data.status, startsAt: data.starts_at || null, endsAt: data.ends_at || null };
+    if (data) destination = { type: "event", id: data.id, name: data.name, status: effectiveEventStatus(data), startsAt: data.starts_at || null, endsAt: data.ends_at || null };
   }
 
   const transactionsByCode = new Map<string, ExistingTransaction>();
@@ -215,6 +220,8 @@ export function classifyHotmartSale(sale: HotmartProductionSale, context: Reconc
     if (!dates.ok) return row("expired", "Acesso expirado", "O prazo calculado a partir da data original da compra já terminou; nenhum novo prazo é concedido.");
   } else if (destination?.type === "event") {
     if (!sale.approvedAt) return row("review", "Revisão necessária", "A Hotmart não informou uma data de aprovação válida.");
+    const blocked = getEventBlockedReason(destination.status);
+    if (blocked) return row("review", "Revisão necessária", blocked);
     base.access_start = sale.approvedAt;
     base.access_end = destination.endsAt;
   }

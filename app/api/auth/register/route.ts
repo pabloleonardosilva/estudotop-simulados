@@ -151,8 +151,13 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: false, message: EVENT_CONTEXT_INVALID_MESSAGE }, { status: 400 });
       }
 
+      // Evento encerrado durante o preenchimento: nunca vira cadastro comum em
+      // silêncio. A página informa e só reenvia sem `event` se o usuário escolher.
       const status = effectiveEventStatus(event);
-      if (status !== "closed" && status !== "archived") eventId = intent.event_id;
+      if (status === "closed" || status === "archived") {
+        return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
+      }
+      eventId = intent.event_id;
     }
 
     const [{ data: emailMatches }, { data: cpfMatches }] = await Promise.all([

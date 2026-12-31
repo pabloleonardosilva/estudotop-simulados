@@ -276,3 +276,9 @@ No 400, a ordem é: corpo lido uma vez → sanitização → sondagens → erro 
 Elas indicam se a recusa é do filtro `product_id`, do endpoint `/sales/history` ou do escopo da credencial para as APIs de Vendas. Somente diagnóstico; nenhum endpoint funcional foi trocado.
 
 O resultado da consulta não muda (continua `remote_rejected`); o navegador não recebe o corpo bruto. A correção do parâmetro causador e a remoção desta instrumentação ficam para depois do próximo teste em Production.
+
+## 31/12/2026 — Concessão de Evento usa o status efetivo (publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+`grantEvent` passou a usar `effectiveEventStatus()` em vez do `status` gravado. Compra aprovada após o término por horário fica em `pending_destination` imediatamente, sem esperar a rotina diária, e pode ser reprocessada se o Evento for reaberto. A prévia da reconciliação de compradores usa a mesma regra: Evento fechado aparece em "Revisão necessária" e não pode ser selecionado. Jornadas, reembolsos, cancelamentos, produtos e webhooks não mudaram. Detalhes em `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
+
+**Limitação residual:** a lista de destinos para vincular um produto (`app/admin/configuracoes/hotmart/page-client.tsx`) ainda filtra Eventos pelo status gravado. Um Evento já encerrado por horário pode aparecer nela até a rotina diária (08:00 UTC). O efeito se limita a permitir criar o vínculo: a prévia e a concessão usam o status efetivo e não dão acesso.

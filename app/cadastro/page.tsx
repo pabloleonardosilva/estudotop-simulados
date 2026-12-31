@@ -53,6 +53,8 @@ export default function CadastroPage() {
   const [eventSignup, setEventSignup] = useState(false);
   const [eventSlug, setEventSlug] = useState<string | null>(null);
   const [eventId, setEventId] = useState<string | null>(null);
+  const [eventClosed, setEventClosed] = useState(false);
+  const [eventNotEnrolled, setEventNotEnrolled] = useState(false);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -179,9 +181,13 @@ export default function CadastroPage() {
         }),
       });
 
-      const data = (await response.json()) as { ok: boolean; message: string; fields?: RegistrationField[] };
+      const data = (await response.json()) as { ok: boolean; code?: string; message: string; fields?: RegistrationField[] };
 
       if (!data.ok) {
+        if (data.code === "EVENT_REGISTRATION_CLOSED") {
+          setEventClosed(true);
+          return;
+        }
         setInvalidFields(data.fields || []);
         setErrorMessage(data.message);
         return;
@@ -196,6 +202,17 @@ export default function CadastroPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  function continueWithCommonRegistration() {
+    window.history.replaceState(null, "", "/cadastro");
+    setEventClosed(false);
+    setEventSignup(false);
+    setEventSlug(null);
+    setCode("");
+    setErrorMessage("");
+    setSuccessMessage("Você está fazendo um cadastro comum na plataforma, sem inscrição no Evento. Confira seus dados e envie para receber o código.");
+    setStep("form");
   }
 
   function clearFieldError(field: RegistrationField) {
@@ -227,10 +244,16 @@ export default function CadastroPage() {
         resend_message?: string;
         clear_code?: boolean;
         event_id?: string | null;
+        event_enrolled?: boolean;
         password_setup_ready?: boolean;
       };
 
       if (!data.ok) {
+        if (data.code === "EVENT_REGISTRATION_CLOSED") {
+          setSuccessMessage("");
+          setEventClosed(true);
+          return;
+        }
         if (data.clear_code) setCode("");
         if (data.resend_message) setSuccessMessage(data.resend_message);
         setErrorMessage(data.message);
@@ -239,7 +262,8 @@ export default function CadastroPage() {
 
       setSuccessMessage(data.message);
       if (data.event_id && data.password_setup_ready) {
-        setEventId(data.event_id);
+        if (data.event_enrolled === false) setEventNotEnrolled(true);
+        else setEventId(data.event_id);
         setStep("password");
         return;
       }
@@ -285,7 +309,7 @@ export default function CadastroPage() {
         router.replace(`/meus-eventos/${eventId}`);
         return;
       }
-      setSuccessMessage("Senha criada com sucesso. Entre para continuar no Evento.");
+      setSuccessMessage(eventNotEnrolled ? "Senha criada com sucesso." : "Senha criada com sucesso. Entre para continuar no Evento.");
       setStep("done");
     } catch {
       setErrorMessage("Não foi possível concluir agora. Verifique sua conexão e tente novamente.");
@@ -317,18 +341,22 @@ export default function CadastroPage() {
               <MailCheck />
             </div>
             <p className="text-xs font-semibold uppercase tracking-[0.28em] text-orange-400">
-              {step === "form" ? "Dados do aluno" : step === "code" ? "Confirmação" : step === "password" ? "Segurança" : "Cadastro confirmado"}
+              {eventClosed ? "Evento de Simulado" : step === "form" ? "Dados do aluno" : step === "code" ? "Confirmação" : step === "password" ? "Segurança" : "Cadastro confirmado"}
             </p>
             <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
-              {step === "form" ? "Cadastro de acesso" : step === "code" ? "Digite o código enviado" : step === "password" ? "Crie sua senha" : "Cadastro efetivado"}
+              {eventClosed ? "Inscrições encerradas" : step === "form" ? "Cadastro de acesso" : step === "code" ? "Digite o código enviado" : step === "password" ? "Crie sua senha" : "Cadastro efetivado"}
             </h1>
             <p className="mt-2 text-sm leading-6 text-slate-300">
-              {step === "form"
+              {eventClosed
+                ? "O período de inscrições deste Evento foi encerrado."
+                : step === "form"
                 ? "Preencha seus dados, confirme o código enviado ao e-mail e aguarde a liberação da equipe EstudoTOP. O CPF é obrigatório e evita cadastros duplicados."
                 : step === "code"
                 ? `Enviamos um código para ${email}. Confirme para efetivar o cadastro. Esse código possui validade limitada.`
                 : step === "password"
                 ? "E-mail confirmado com sucesso. Agora crie sua senha de acesso para concluir o cadastro."
+                : eventNotEnrolled
+                ? "Sua senha foi criada e sua conta está ativa."
                 : eventSignup
                 ? (passwordCreated ? "Sua senha foi criada e o cadastro foi concluído." : "Sua conta está ativa. Use \"Esqueci minha senha\" na tela de login para criar sua senha de acesso.")
                 : "Seu e-mail foi confirmado. Depois da aprovação, você receberá um link para definir sua senha de primeiro acesso."}
@@ -346,7 +374,23 @@ export default function CadastroPage() {
               </div>
             )}
 
-            {step === "form" && (
+            {eventClosed && (
+              <div className="mt-6 space-y-4">
+                <p className="rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-4 text-sm leading-6 text-slate-300">
+                  Sua inscrição no Evento não foi realizada e nenhuma conta foi criada. Se quiser, você pode prosseguir com um cadastro comum na plataforma, sujeito à aprovação da equipe EstudoTOP.
+                </p>
+                <button type="button" onClick={continueWithCommonRegistration} className="flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-orange-500 to-amber-400 px-5 py-4 text-sm font-semibold text-slate-950 shadow-lg shadow-orange-500/20 transition hover:scale-[1.01]">
+                  Prosseguir com cadastro comum
+                </button>
+                {eventSlug && (
+                  <Link href={`/evento/${encodeURIComponent(eventSlug)}`} className="block w-full rounded-2xl border border-white/10 px-5 py-3 text-center text-sm font-semibold text-slate-300 transition hover:bg-white/5">
+                    Voltar à página do Evento
+                  </Link>
+                )}
+              </div>
+            )}
+
+            {!eventClosed && step === "form" && (
               <form className="mt-6 space-y-4" onSubmit={handleRequestCode} noValidate>
                 <input className={fieldClass("fullName")} aria-invalid={invalidFields.includes("fullName")} placeholder="Nome completo" type="text" value={fullName} onChange={(e) => { setFullName(e.target.value); clearFieldError("fullName"); }} />
                 <div className="grid gap-4 md:grid-cols-2">
@@ -362,7 +406,7 @@ export default function CadastroPage() {
               </form>
             )}
 
-            {step === "code" && (
+            {!eventClosed && step === "code" && (
               <form className="mt-6 space-y-4" onSubmit={handleConfirmCode}>
                 <input className="w-full rounded-2xl border border-white/10 bg-white/8 px-4 py-4 text-center text-2xl font-black tracking-[0.35em] outline-none placeholder:text-slate-500 focus:border-orange-400" placeholder="000000" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
                 <button type="submit" disabled={loading} className="flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-orange-500 to-amber-400 px-5 py-4 text-sm font-semibold text-slate-950 shadow-lg shadow-orange-500/20 transition hover:scale-[1.01] disabled:cursor-not-allowed disabled:opacity-60">
@@ -420,7 +464,9 @@ export default function CadastroPage() {
                 </div>
                 <p className="font-semibold text-emerald-300">Tudo certo!</p>
                 <p className="mt-2 text-sm leading-6 text-emerald-200/80">
-                  {eventSignup
+                  {eventNotEnrolled
+                    ? "O período de inscrições deste Evento foi encerrado. Sua conta foi criada, mas a inscrição no Evento não foi realizada."
+                    : eventSignup
                     ? (passwordCreated ? "Sua participação no Evento foi confirmada e sua senha já está ativa." : "Sua participação foi confirmada e sua conta já está ativa. Use \"Esqueci minha senha\" na tela de login para criar sua senha de acesso.")
                     : "Seu cadastro foi confirmado e ficará em análise. Depois da aprovação, enviaremos o link de primeiro acesso para você criar sua senha."}
                 </p>

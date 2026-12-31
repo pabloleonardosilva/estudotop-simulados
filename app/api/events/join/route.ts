@@ -52,7 +52,11 @@ export async function POST(request: Request) {
   const identityEmail = (student?.email || extendedIdentity?.email || "").toLowerCase();
   if (!intent || !event || intent.email.toLowerCase() !== identityEmail) return NextResponse.json({ ok: false, message: "Não foi possível validar o ingresso para esta conta." }, { status: 403 });
   const status = effectiveEventStatus(event as { status: string; starts_at: string; ends_at: string; started_at?: string | null });
-  if (status === "closed" || status === "archived") return NextResponse.json({ ok: false, message: "Este Evento já foi encerrado." }, { status: 409 });
+  if (status === "closed" || status === "archived") {
+    const closedResponse = NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado. Sua inscrição não foi realizada.", event_slug: event.public_slug }, { status: 409 });
+    closedResponse.cookies.delete("estudotop_event_intent");
+    return closedResponse;
+  }
 
   // Só depois de validar posse do e-mail (linha acima) e do Evento aceitar
   // participação é que a condição de aluno é concedida — nunca antes.

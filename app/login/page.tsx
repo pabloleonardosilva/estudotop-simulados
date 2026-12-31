@@ -51,6 +51,8 @@ export default function LoginPage() {
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const loginQuery = new URLSearchParams(window.location.search);
+    const participantEventSlug = loginQuery.get("participante") === "1" ? loginQuery.get("event") : null;
     setLoading(true);
     setErrorMessage("");
 
@@ -189,10 +191,18 @@ export default function LoginPage() {
     // profissional padrão acima é mantido — nunca uma segunda identidade,
     // nunca troca de papel.
     if ((profile.role === "student" || profile.role === "professor") && data.session?.access_token) {
-      const joinResponse = await fetch("/api/events/join", { method: "POST", headers: { Authorization: `Bearer ${data.session.access_token}` } });
-      const joinResult = await joinResponse.json().catch(() => null) as { ok?: boolean; event_id?: string } | null;
+      // "Já sou participante" (página pública do Evento) apenas confere o
+      // vínculo existente — nunca cria inscrição.
+      const joinResponse = participantEventSlug
+        ? await fetch(`/api/events/${encodeURIComponent(participantEventSlug)}?participante=1`, { method: "PUT", headers: { Authorization: `Bearer ${data.session.access_token}` } })
+        : await fetch("/api/events/join", { method: "POST", headers: { Authorization: `Bearer ${data.session.access_token}` } });
+      const joinResult = await joinResponse.json().catch(() => null) as { ok?: boolean; code?: string; event_id?: string; event_slug?: string } | null;
+      const closedEventSlug = participantEventSlug || (joinResult?.code === "EVENT_REGISTRATION_CLOSED" ? joinResult.event_slug : null);
       if (joinResponse.ok && joinResult?.ok && joinResult.event_id) {
         destination = `/meus-eventos/${joinResult.event_id}`;
+      } else if (closedEventSlug) {
+        // A página do Evento informa que a inscrição não foi realizada.
+        destination = `/evento/${encodeURIComponent(closedEventSlug)}?participante=1`;
       } else if (profile.role === "student") {
         // Sem intenção de ingresso pendente: usa a mesma fonte única de
         // navegação do aluno (lib/student-nav.ts) usada por Header/Sidebar/

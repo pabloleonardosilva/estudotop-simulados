@@ -644,7 +644,6 @@ test.describe("Preservação dos mecanismos não alterados e migration", () => {
   test("matrícula manual, Hotmart, vínculo de Simulado, liberação manual, conclusão e cron sem alteração", () => {
     const untouched = [
       "app/api/admin/jornadas/[id]/students/route.ts",
-      "app/lib/server/hotmart/processor.ts",
       "app/api/admin/jornadas/[id]/simulados/route.ts",
       "app/api/admin/student-jornadas/[studentJornadaId]/simulados/[studentJornadaSimuladoId]/route.ts",
       "lib/server/simuladoAttemptCompletion.ts",
@@ -655,6 +654,10 @@ test.describe("Preservação dos mecanismos não alterados e migration", () => {
     for (const file of untouched) {
       expect(execFileSync("git", ["diff", "--name-only", "HEAD", "--", file], { encoding: "utf8" }).trim(), file).toBe("");
     }
+    // Hotmart: só a concessão de EVENTO pode divergir; Jornada, reembolso e reserva ficam idênticos.
+    const withoutEventGrant = (source: string) => source.replace(/\r\n/g, "\n").replace(/import \{ effectiveEventStatus \}[^\n]*\n/, "").replace(/async function grantEvent\([\s\S]*?\n\}\n/, "");
+    const headProcessor = execFileSync("git", ["show", "HEAD:app/lib/server/hotmart/processor.ts"], { encoding: "utf8" });
+    expect(withoutEventGrant(fs.readFileSync("app/lib/server/hotmart/processor.ts", "utf8"))).toBe(withoutEventGrant(headProcessor));
     // Fórmula do cronograma, data-limite de 7 dias e janela encerrada inalteradas.
     const headUtils = execFileSync("git", ["show", "HEAD:app/admin/jornadas/utils.ts"], { encoding: "utf8" });
     expect(fs.readFileSync("app/admin/jornadas/utils.ts", "utf8").startsWith(headUtils.trimEnd())).toBe(true);

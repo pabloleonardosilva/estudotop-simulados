@@ -3,6 +3,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { calcReleaseSchedule, isReleaseWindowClosed } from "@/app/admin/jornadas/utils";
 import { createStudentAccount } from "@/lib/server/studentAccountService";
+import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
 import { generateTemporaryPassword } from "@/lib/utils/password";
 import type { NormalizedHotmartEvent } from "./types";
 import { recordHotmartHistory } from "./history";
@@ -206,9 +207,9 @@ async function grantJornada(supabase: SupabaseClient, event: NormalizedHotmartEv
 }
 
 async function grantEvent(supabase: SupabaseClient, transactionId: string, mapping: Mapping, studentId: string) {
-  const { data: event } = await supabase.from("simulado_events").select("id,status,starts_at,ends_at")
+  const { data: event } = await supabase.from("simulado_events").select("id,status,starts_at,ends_at,started_at,simulado_id")
     .eq("id", mapping.event_id).maybeSingle();
-  if (!event || !["scheduled", "active"].includes(event.status)) return { status: "pending_destination" as const };
+  if (!event || !["scheduled", "active"].includes(effectiveEventStatus(event))) return { status: "pending_destination" as const };
   const { data: existing } = await supabase.from("simulado_event_participants")
     .select("id,access_origin").eq("event_id", event.id).eq("student_id", studentId).maybeSingle();
   if (existing?.access_origin === "hotmart") return { status: "pending_duplicate_purchase" as const };

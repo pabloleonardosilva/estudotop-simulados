@@ -53,7 +53,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   });
   const { data: event } = await getEventBySlug(slug);
   if (!event) return NextResponse.json({ ok: false, message: "Evento não encontrado." }, { status: 404 });
-  if (!eventAcceptsEntries(event) && effectiveEventStatus(event) !== "scheduled") return NextResponse.json({ ok: false, message: "Este Evento não aceita novas participações." }, { status: 409 });
+  if (!eventAcceptsEntries(event) && effectiveEventStatus(event) !== "scheduled") return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
   const supabase = createSupabaseAdminClient();
   const now = new Date().toISOString();
   const { data: pendingIntent, error: pendingIntentError } = await supabase.from("simulado_event_join_intents").select("id,token_hash,expires_at,created_at").eq("event_id", event.id).eq("email", email).is("consumed_at", null).maybeSingle();
@@ -152,8 +152,18 @@ export async function PUT(request: Request, { params }: { params: Promise<{ slug
   const { data: event } = await getEventBySlug(slug);
   if (!event) return NextResponse.json({ ok: false, message: "Evento não encontrado." }, { status: 404 });
   const status = effectiveEventStatus(event);
-  if (status === "closed" || status === "archived") return NextResponse.json({ ok: false, message: "Este Evento não aceita novas participações." }, { status: 409 });
   const supabase = createSupabaseAdminClient();
+  // "Já sou participante" e Evento encerrado: só confere o vínculo da própria
+  // conta autenticada, sem nunca criar inscrição.
+  const closed = status === "closed" || status === "archived";
+  const existingOnly = new URL(request.url).searchParams.get("participante") === "1";
+  if (closed || existingOnly) {
+    const { data: participant, error: participantError } = await supabase.from("simulado_event_participants").select("access_status").eq("event_id", event.id).eq("student_id", student.id).maybeSingle();
+    if (participantError) return NextResponse.json({ ok: false, message: "Não foi possível verificar sua participação agora." }, { status: 500 });
+    if (participant?.access_status === "active") return NextResponse.json({ ok: true, message: "Participação confirmada.", event_id: event.id });
+    if (existingOnly) return NextResponse.json({ ok: false, code: "EVENT_PARTICIPATION_NOT_FOUND", message: "Não há inscrição ativa neste Evento para a conta conectada. Nenhuma inscrição foi realizada." }, { status: 403 });
+    return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
+  }
   const { error } = await supabase.from("simulado_event_participants").upsert({ event_id: event.id, student_id: student.id, source: "public_link" }, { onConflict: "event_id,student_id", ignoreDuplicates: true });
   if (error) return NextResponse.json({ ok: false, message: "Não foi possível confirmar sua participação." }, { status: 500 });
   return NextResponse.json({ ok: true, message: "Participação confirmada.", event_id: event.id });

@@ -207,13 +207,20 @@ export async function POST(request: Request) {
 
     const eventId = typeof confirmation.metadata?.event_id === "string" ? confirmation.metadata.event_id : null;
     let eventSignup = false;
+    const eventAcceptsRegistration = async (id: string) => {
+      const { data: event, error } = await supabase.from("simulado_events").select("status,starts_at,ends_at,started_at").eq("id", id).maybeSingle();
+      return { error, open: Boolean(event && event.status !== "archived" && event.status !== "closed" && new Date(event.ends_at).getTime() > Date.now()) };
+    };
     if (eventId) {
-      const { data: event } = await supabase.from("simulado_events").select("status,starts_at,ends_at,started_at").eq("id", eventId).maybeSingle();
-      const now = Date.now();
-      eventSignup = Boolean(event && event.status !== "archived" && event.status !== "closed" && new Date(event.ends_at).getTime() > now);
+      const availability = await eventAcceptsRegistration(eventId);
+      eventSignup = !availability.error && availability.open;
       if (!eventSignup) {
         await supabase.from("student_registration_confirmations").update({ used_at: null }).eq("id", confirmation.id).eq("used_at", claimedAt);
-        return NextResponse.json({ ok: false, message: "O Evento não aceita mais novos cadastros." }, { status: 409 });
+        if (availability.error) {
+          void logSystemError({ source: "api.auth.confirm_registration.event_status", error: availability.error, request, metadata: { event_id: eventId } });
+          return NextResponse.json({ ok: false, message: "Não foi possível confirmar o cadastro agora. Tente novamente em instantes." }, { status: 500 });
+        }
+        return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
       }
     }
 
@@ -277,7 +284,12 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: false, code: "EVENT_PROFILE_ACTIVATION_FAILED", message: "Sua conta foi criada, mas o acesso ao Evento não pôde ser concluído. Abra novamente o link do Evento para continuar." }, { status: 500 });
       }
 
-      const { error: participantError } = await supabase.from("simulado_event_participants").upsert({ event_id: eventId, student_id: userId, source: "registration" }, { onConflict: "event_id,student_id", ignoreDuplicates: true });
+      // O Evento pode ter encerrado enquanto a conta era criada: a conta é
+      // preservada, mas o vínculo não é gerado e o aluno é informado.
+      const enrollment = await eventAcceptsRegistration(eventId);
+      const { error: participantError } = enrollment.error || !enrollment.open
+        ? { error: enrollment.error }
+        : await supabase.from("simulado_event_participants").upsert({ event_id: eventId, student_id: userId, source: "registration" }, { onConflict: "event_id,student_id", ignoreDuplicates: true });
       if (participantError) {
         void logSystemError({ source: "api.auth.confirm_registration.event_participant", error: participantError, request, metadata: { user_id: userId, event_id: eventId } });
         return NextResponse.json({ ok: false, code: "EVENT_PARTICIPANT_FAILED", message: "Sua conta foi criada, mas a participação no Evento não pôde ser concluída. Abra novamente o link do Evento para continuar." }, { status: 500 });
@@ -297,8 +309,11 @@ export async function POST(request: Request) {
 
       const response = NextResponse.json({
         ok: true,
-        message: "E-mail confirmado. Sua conta está ativa. Defina sua senha para continuar.",
+        message: enrollment.open
+          ? "E-mail confirmado. Sua conta está ativa. Defina sua senha para continuar."
+          : "O período de inscrições deste Evento foi encerrado. Sua conta foi criada, mas a inscrição no Evento não foi realizada. Defina sua senha para acessar a plataforma.",
         event_id: eventId,
+        event_enrolled: enrollment.open,
         password_setup_ready: true,
       });
       response.cookies.set(FIRST_ACCESS_COOKIE, passwordSetupToken, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: FIRST_ACCESS_COOKIE_PATH, maxAge: EVENT_PASSWORD_SETUP_EXPIRATION_HOURS * 60 * 60 });
