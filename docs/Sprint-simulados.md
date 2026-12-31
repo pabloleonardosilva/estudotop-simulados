@@ -1,5 +1,56 @@
 # Sprint Simulados — Documentação Técnica e Funcional
 
+## 30/12/2026 — Seleção e criação de questões unificadas com o Banco (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Objetivo:** a seleção de questões em `/simulados/[id]/editar` usa os mesmos filtros, tags e editor do Banco e de Questões a Revisar, em Dark Premium.
+
+### Diagnóstico anterior
+
+- A tela tinha cópias próprias de todos os dropdowns, sem tags dos assuntos selecionados, e um editor manual próprio, com menos campos que o padrão.
+- Questões vinculadas continuavam na lista com o selo "Já vinculada".
+- A busca não alcançava alternativas nem órgão; os contadores de banca e ano ignoravam parte dos filtros.
+- Falha ao carregar tópicos aparecia como catálogo vazio. A leitura das questões das Jornadas parava em 1.000 vínculos sem aviso.
+- Vínculos recém-criados ficavam com id provisório na tela.
+
+### Comportamento atual
+
+- **Filtros:** Disciplina, Assuntos, Tópico, Banca, Inspiração (só com Estudo TOP), Órgão, Ano, Dificuldade, Tipo, Excluir questões da Jornada e Sem tópicos avaliados. Assuntos, Tópicos e Bancas selecionados aparecem como tags com remoção individual.
+- **Equivalência:** o predicado é o mesmo do Banco (`questionMatchesFilters`). O Banco lista todos os status; esta tela lista só as publicadas, como antes.
+- **Vinculadas:** saem antes dos filtros, dos contadores e da paginação (40 por página). Uma questão removida do Simulado volta à lista.
+- **Adicionar ao Simulado:** um clique vincula uma questão. A tela só muda depois da confirmação do servidor e mantém filtros, busca e seleção pendente. Em erro, a questão permanece e a mensagem é exibida.
+- **Lote:** preservado. O que já foi adicionado individualmente sai da seleção pendente.
+- **Progresso:** conta apenas vinculadas; selecionadas aparecem à parte, como projeção. A regra da meta não mudou.
+- **Usar como modelo e criação manual:** `SimuladoQuestionComposer`, um modal sobre a tela, com o `QuestionEditor` padrão. A ação "Salvar e adicionar ao Simulado" cria no Banco e vincula. A criação manual aceita várias questões.
+- **Falha parcial:** se a questão for criada e o vínculo falhar, o botão vira "Tentar vincular novamente" e repete só o vínculo.
+
+### Duplicidade
+
+- O banco já tinha `unique_simulado_questions_question` e `unique_simulado_questions_order`; nenhuma migration foi necessária.
+- `POST /api/admin/simulados/[id]/questions` remove ids repetidos, ignora os já vinculados, relê e tenta de novo em conflito simultâneo (`23505`, até 6 vezes, depois 409) e devolve `relations` e `added_count`.
+
+### "Usar como modelo": regra única, a do Banco de Questões (autorizada pelo proprietário em 30/12/2026)
+
+O **Banco de Questões é a referência canônica**. A regra fica só em `lib/questions/question-template.ts` e vale para o Banco, Questões a Revisar, o seletor do Criador Manual e o Simulado. Não criar regra própria em nenhuma tela.
+
+- **Aplicado à cópia:** banca Estudo TOP, ano atual calculado na hora, banca original como inspiração (ou a inspiração que a modelo já tinha), explicação vazia, status Rascunho, `source_origin: "bank"` e `use_as_template: true`.
+- **Copiado da modelo:** tipo, disciplina, assuntos, tópicos, dificuldade, órgão, enunciado, imagens, alternativas e gabarito. Id, código, comentário interno e vínculos não são copiados.
+- **Inspiração:** só é gravada se a banca continuar Estudo TOP.
+- **Duplicidade:** igual ao Banco. O verificador (`check-duplicate`) bloqueia o salvamento e o `POST` recusa cópia idêntica na mesma banca.
+- **Simulado:** depois de criar, vincula a questão ao Simulado atual. O status pode ser Rascunho, Pendente revisão ou Publicada; "Arquivada" não é oferecida porque questão arquivada não pode ser vinculada.
+- **Efeito do Rascunho:** o status da questão no Banco não impede o uso no Simulado; ela aparece para o aluno como as demais vinculadas. Também não aparece na seleção de outros Simulados, que lista só publicadas.
+- **Questões a Revisar:** não tinha a ação; ganhou o botão, que abre o mesmo Criador do Banco.
+- **Seletor do Criador Manual:** mantinha banca, ano e explicação até a primeira edição; agora abre o Criador com a mesma regra.
+
+A criação manual sem modelo não mudou. Substitui a decisão de 11/06/2026, que publicava automaticamente a cópia feita no Simulado.
+
+### Validação
+
+- `tests/simulado-question-picker.spec.ts` (regras e rotas com mocks) e `tests/simulado-question-picker-ui.spec.ts` (telas reais no Chromium, rede interceptada; exige `npm run build`).
+- Adaptados por mudança de arquivo, sem afrouxar regra: `topic-catalog-pagination` e `optional-subject-classification`.
+- Nenhuma questão real criada; nenhum dado remoto alterado.
+
+**Substitui**, neste documento, a afirmação de que o editor manual contextual permanece Clean Premium e a descrição do seletor de 10/06/2026 no que divergir.
+
 ## 03/12/2026 — Modo Print: captura e cópia da questão para colar no PowerPoint (homologada pelo proprietário, inclusive a colagem no PowerPoint; commit e push em main)
 
 - **Encerramento:** captura, botão único "Captura para slide" e colagem efetiva no PowerPoint homologados pelo proprietário. Código, testes e documentação reunidos em um único commit em `main` (deploy automático da Vercel; sem deploy manual, migration ou alteração no banco).
@@ -1531,3 +1582,19 @@ Validacoes executadas na Fase C: `npx tsc --noEmit` PASS; `npm run build` PASS; 
 - **Pendência técnica para Sprint futura:** a rota antiga `POST /api/student/simulados/[id]/attempts/[attemptId]` ainda registra violação sem idempotência. Nenhuma tela a chama; por decisão do proprietário, não foi removida nem modificada.
 - **Sem impacto em banco:** nenhuma migration e nenhum dado alterado.
 - Detalhes, diagnóstico e testes: `docs/Sprint-resultados.md`, 28/12/2026.
+
+---
+
+## 30/12/2026 — Preview com a Ajuda da Coruja animada e saída para a tela de origem (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+**Princípio:** a execução real do aluno é a referência; o preview se adapta a ela.
+
+**Coruja:** o preview usa o mesmo `OwlHelpFlyingPrompt` da execução real, exportado de `app/meus-simulados/[id]/page-client.tsx` (única alteração nesse arquivo: a palavra `export`). Não existe segunda implementação da animação. O temporizador de 10 segundos fica no preview, com as mesmas condições da execução real. O card lateral fixo foi removido, e a Coruja passa a existir também em telas estreitas.
+
+**Quando não aparece nem pode ser usada:** recurso desabilitado no contexto, limite esgotado, Certo/Errado, questão anulada, resposta confirmada ou ajuda já usada na questão. "Reiniciar preview" devolve as ajudas. Tudo ocorre em memória: nenhuma tentativa, consumo ou registro é gravado.
+
+**Saída:** a página do Evento passa `eventExitUrl` ao preview. Administrador volta para `/professor/eventos/[id]?popup=1` (a tela aberta por "Acompanhar Evento"); professor volta para `/professor/eventos/[id]`. As duas são protegidas pelo mesmo `requireEventManagerPage` do preview. Aberto pelo editor, o preview continua voltando ao editor. Vale também para os links de saída da tela inicial e do resultado.
+
+**Diferenças remanescentes entre preview e execução real (possíveis melhorias futuras, não implementadas):** tutorial inicial, Caderno, Modo Foco, embaralhamento de questões e alternativas, desclassificação, contagem de 10 segundos ao mudar de janela e sorteio das alternativas eliminadas (o preview elimina sempre as duas primeiras erradas).
+
+**Observação sobre celular (comportamento preexistente, igual para o aluno):** a Coruja pousa entre as alternativas e a navegação; em telas pequenas, pode ser preciso rolar a página para vê-la.

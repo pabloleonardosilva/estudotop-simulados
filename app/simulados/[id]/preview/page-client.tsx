@@ -33,6 +33,8 @@ import {
   Trophy,
   XCircle,
 } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { OwlHelpFlyingPrompt } from "@/app/meus-simulados/[id]/page-client";
 import PremiumSimpleSelect from "@/app/components/ui/PremiumSimpleSelect";
 import PremiumButton from "@/app/components/ui/PremiumButton";
 import { resolveOwlHelpLimit } from "../../utils";
@@ -127,7 +129,7 @@ function scoringDescription(model: "traditional" | "cebraspe"): string {
 }
 
 function isOwlEligibleQuestion(question?: PreviewQuestion | null): boolean {
-  if (!question || question.question_type === "true_false") return false;
+  if (!question || question.question_type === "true_false" || question.status === "annulled") return false;
   const wrongAlternatives = question.alternatives.filter((alt) => !alt.is_correct);
   return wrongAlternatives.length >= 2;
 }
@@ -136,8 +138,10 @@ function isOwlEligibleQuestion(question?: PreviewQuestion | null): boolean {
 
 export default function PreviewSimuladoClient({
   simulado,
+  eventExitUrl,
 }: {
   simulado: any;
+  eventExitUrl?: string;
 }) {
   const questions: PreviewQuestion[] = useMemo(
     () =>
@@ -208,10 +212,11 @@ export default function PreviewSimuladoClient({
   const [resultStep, setResultStep] = useState(0);
   const [owlHelpModalOpen, setOwlHelpModalOpen] = useState(false);
   const [owlHelpUsed, setOwlHelpUsed] = useState<Record<string, string[]>>({});
+  const [owlPromptShownForKey, setOwlPromptShownForKey] = useState<string | null>(null);
   const [manuallyEliminatedAlternatives, setManuallyEliminatedAlternatives] = useState<Record<string, string[]>>({});
 
   const lastViolationTime = useRef(0);
-  const questionStartRef = useRef(Date.now());
+  const questionStartRef = useRef(0);
 
   // Timer
   useEffect(() => {
@@ -266,6 +271,7 @@ export default function PreviewSimuladoClient({
   }, [phase]);
 
   function startPreview() {
+    setOwlPromptShownForKey(null);
     setPhase("in_progress");
     setCurrentIndex(0);
     questionStartRef.current = Date.now();
@@ -349,9 +355,28 @@ export default function PreviewSimuladoClient({
   const owlHelpUsedCount = Object.keys(owlHelpUsed).length;
   const owlHelpRemaining = meta.owl_help_enabled ? Math.max(owlHelpLimit - owlHelpUsedCount, 0) : 0;
 
+  const owlQuestionKey = currentQuestion?.simulado_question_id || "";
+  // Mesmas condições da execução real (app/meus-simulados/[id]/page-client.tsx).
+  const owlPromptAllowed =
+    phase === "in_progress" &&
+    Boolean(owlQuestionKey) &&
+    Boolean(meta.owl_help_enabled) &&
+    owlHelpRemaining > 0 &&
+    isOwlEligibleQuestion(currentQuestion) &&
+    !owlHelpUsed[owlQuestionKey] &&
+    !answers[owlQuestionKey]?.confirmed &&
+    !owlHelpModalOpen;
+  const showOwlHelper = owlPromptAllowed && owlPromptShownForKey === owlQuestionKey;
+
+  useEffect(() => {
+    if (!owlPromptAllowed || owlPromptShownForKey === owlQuestionKey) return;
+    const timer = window.setTimeout(() => setOwlPromptShownForKey(owlQuestionKey), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [owlPromptAllowed, owlPromptShownForKey, owlQuestionKey]);
+
   function useOwlHelp(question: PreviewQuestion) {
     if (!meta.owl_help_enabled || owlHelpRemaining <= 0 || !isOwlEligibleQuestion(question)) return;
-    if (owlHelpUsed[question.simulado_question_id]) return;
+    if (owlHelpUsed[question.simulado_question_id] || answers[question.simulado_question_id]?.confirmed) return;
 
     const wrongAlternatives = question.alternatives.filter((alt) => !alt.is_correct);
     const selectedWrongIds = wrongAlternatives.slice(0, 2).map((alt) => alt.id);
@@ -379,9 +404,9 @@ export default function PreviewSimuladoClient({
     });
   }
 
-  const goPrev = () => { setCurrentIndex((i) => Math.max(0, i - 1)); questionStartRef.current = Date.now(); };
-  const goNext = () => { setCurrentIndex((i) => Math.min(questions.length - 1, i + 1)); questionStartRef.current = Date.now(); };
-  const goTo = (index: number) => { setCurrentIndex(index); questionStartRef.current = Date.now(); };
+  const goPrev = () => { setOwlPromptShownForKey(null); setCurrentIndex((i) => Math.max(0, i - 1)); questionStartRef.current = Date.now(); };
+  const goNext = () => { setOwlPromptShownForKey(null); setCurrentIndex((i) => Math.min(questions.length - 1, i + 1)); questionStartRef.current = Date.now(); };
+  const goTo = (index: number) => { setOwlPromptShownForKey(null); setCurrentIndex(index); questionStartRef.current = Date.now(); };
 
   // ── Rules screen ──
   if (phase === "rules") {
@@ -459,10 +484,10 @@ export default function PreviewSimuladoClient({
 
             <div className="mt-8 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <a
-                href={`/simulados/${meta.id}/editar`}
+                href={eventExitUrl ?? `/simulados/${meta.id}/editar`}
                 className="inline-flex items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-semibold text-white hover:bg-white/10"
               >
-                <ChevronLeft size={18} /> Voltar ao admin
+                <ChevronLeft size={18} /> {eventExitUrl ? "Voltar ao Evento" : "Voltar ao admin"}
               </a>
               <button
                 type="button"
@@ -507,6 +532,7 @@ export default function PreviewSimuladoClient({
           onRestart={() => {
             setPhase("rules");
             setAnswers({});
+            setOwlHelpUsed({});
             setCurrentIndex(0);
             setTimeSpent(0);
             setRemainingSeconds(meta.time_limit_minutes ? meta.time_limit_minutes * 60 : null);
@@ -514,7 +540,8 @@ export default function PreviewSimuladoClient({
             setAnswerChanges(0);
             setResultStep(0);
           }}
-          adminUrl={`/simulados/${meta.id}`}
+          adminUrl={eventExitUrl ?? `/simulados/${meta.id}`}
+          exitLabel={eventExitUrl ? "Voltar ao Evento" : "Voltar ao admin"}
         />
       </main>
     );
@@ -537,7 +564,7 @@ export default function PreviewSimuladoClient({
         correctCount={correctCount}
         wrongCount={wrongCount}
         instantFeedback={meta.instant_feedback_enabled}
-        adminUrl={`/simulados/${meta.id}/editar`}
+        adminUrl={eventExitUrl ?? `/simulados/${meta.id}/editar`}
       />
 
       <div className="relative z-10 mx-auto grid w-full max-w-[1680px] gap-5 px-4 py-5 md:px-6 xl:px-8 lg:grid-cols-[minmax(0,1fr)_310px]">
@@ -569,6 +596,27 @@ export default function PreviewSimuladoClient({
             </div>
           )}
 
+          <AnimatePresence initial={false}>
+            {showOwlHelper && (
+              <motion.div
+                key={`owl-help-${owlQuestionKey}`}
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.3, ease: "easeOut" }}
+                className="relative z-30 overflow-visible"
+              >
+                <OwlHelpFlyingPrompt
+                  remaining={owlHelpRemaining}
+                  onClick={() => {
+                    setOwlPromptShownForKey(null);
+                    setOwlHelpModalOpen(true);
+                  }}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           <Navigator
             questions={questions}
             answers={answers}
@@ -588,10 +636,6 @@ export default function PreviewSimuladoClient({
           onGoTo={meta.instant_feedback_enabled ? (() => {}) : goTo}
           answeredCount={answeredRequiredCount}
           totalQuestions={requiredQuestions.length}
-          owlHelpEnabled={Boolean(meta.owl_help_enabled)}
-          owlHelpRemaining={owlHelpRemaining}
-          currentEligible={isOwlEligibleQuestion(currentQuestion)}
-          onOpenOwlHelp={() => setOwlHelpModalOpen(true)}
         />
       </div>
 
@@ -1256,6 +1300,7 @@ function ResultExperience({
   correctionVideoUrl,
   onRestart,
   adminUrl,
+  exitLabel,
 }: {
   simuladoTitle: string;
   computed: ReturnType<typeof computePreviewResult>;
@@ -1272,6 +1317,7 @@ function ResultExperience({
   correctionVideoUrl: string | null;
   onRestart: () => void;
   adminUrl: string;
+  exitLabel: string;
 }) {
   const steps = [
     { title: "Resultado geral", icon: <Trophy size={16} /> },
@@ -1357,7 +1403,7 @@ function ResultExperience({
               href={adminUrl}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-500 transition hover:text-slate-700"
             >
-              Voltar ao admin
+              {exitLabel}
             </a>
           </div>
         </div>
@@ -1667,10 +1713,6 @@ function PreviewQuestionSidePanel({
   onGoTo,
   answeredCount,
   totalQuestions,
-  owlHelpEnabled = false,
-  owlHelpRemaining = 0,
-  currentEligible = false,
-  onOpenOwlHelp,
 }: {
   questions: PreviewQuestion[];
   answers: Record<string, AnswerState>;
@@ -1678,10 +1720,6 @@ function PreviewQuestionSidePanel({
   onGoTo: (index: number) => void;
   answeredCount: number;
   totalQuestions: number;
-  owlHelpEnabled?: boolean;
-  owlHelpRemaining?: number;
-  currentEligible?: boolean;
-  onOpenOwlHelp?: () => void;
 }) {
   const remaining = Math.max(0, totalQuestions - answeredCount);
   return (
@@ -1707,28 +1745,6 @@ function PreviewQuestionSidePanel({
               <strong className="mt-1.5 block text-xl text-slate-950">{remaining}</strong>
             </div>
           </div>
-
-          {owlHelpEnabled && (
-            <button
-              type="button"
-              onClick={onOpenOwlHelp}
-              disabled={!currentEligible || owlHelpRemaining <= 0}
-              className={`relative mt-4 w-full overflow-hidden rounded-[1.15rem] border p-3 text-left transition ${currentEligible && owlHelpRemaining > 0 ? "border-orange-200 bg-gradient-to-br from-orange-50 to-white shadow-sm hover:-translate-y-0.5 hover:border-orange-300" : "border-slate-200 bg-slate-50 opacity-60"}`}
-            >
-              <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-2xl shadow-sm">
-                  {OWL_MARK}
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[10px] font-black uppercase tracking-[0.18em] text-orange-600">Ajuda da Coruja</p>
-                  <p className="mt-0.5 text-sm font-black text-slate-950">Você tem {owlHelpRemaining} ajuda{owlHelpRemaining === 1 ? "" : "s"}</p>
-                  <p className="mt-0.5 text-xs font-semibold leading-4 text-slate-500">
-                    {owlHelpRemaining <= 0 ? "Limite usado." : currentEligible ? "Clique para usar." : "Só em questões de alternativas."}
-                  </p>
-                </div>
-              </div>
-            </button>
-          )}
 
           <div className="relative mt-4 max-h-[42vh] overflow-y-auto pr-1">
             <div className="grid grid-cols-4 gap-2.5">

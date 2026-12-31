@@ -2177,7 +2177,7 @@ function SimuladoResourcesIntroModal({
   );
 }
 
-function OwlHelpFlyingPrompt({
+export function OwlHelpFlyingPrompt({
   remaining,
   onClick,
 }: {
