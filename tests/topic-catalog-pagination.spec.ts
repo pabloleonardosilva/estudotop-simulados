@@ -613,7 +613,7 @@ test.describe("Regressão — contratos estáticos dos consumidores", () => {
   const read = (file: string) => fs.readFileSync(file, "utf8");
 
   test("modal do Banco no editor de Simulados continua chamando o GET global sem parâmetros", () => {
-    expect(read("app/simulados/[id]/editar/page-client.tsx")).toContain('adminFetch("/api/admin/topics"),');
+    expect(read("app/simulados/[id]/editar/page-client.tsx")).toContain('adminFetch("/api/admin/topics");');
   });
 
   test("EvaluatedTopicsInput continua consultando o catálogo filtrado por assunto ou disciplina", () => {
@@ -641,7 +641,7 @@ test.describe("Regressão — contratos estáticos dos consumidores", () => {
 
 // Problema 2 no navegador: o QuestoesClient real (Banco inteiro) com React 19 real no
 // Chromium. Componentes importados viram stubs que renderizam só os children; o filtro
-// de Tópico (TopicFilterDropdown, local) e toda a lógica de filtros são o código real.
+// de Tópico (TopicFilterDropdown, compartilhado) e toda a lógica de filtros são o código real.
 test.describe("Problema 2 — Banco de Questões no navegador: erro ≠ catálogo vazio", () => {
   const transpile = (code: string, fileName: string) => ts.transpileModule(code, {
     fileName,
@@ -658,7 +658,7 @@ test.describe("Problema 2 — Banco de Questões no navegador: erro ≠ catálog
       scheduler: read("node_modules/scheduler/cjs/scheduler.development.js"),
       target: transpile(read("app/questoes/page-client.tsx"), "page-client.tsx"),
     };
-    const pureImport = /require\("(@\/(?:lib|app\/lib\/utils)\/[^"]+)"\)/g;
+    const pureImport = /require\("(@\/(?:(?:lib|app\/lib\/utils)\/[^"]+|app\/components\/questions\/QuestionFilterControls))"\)/g;
     const addPure = (name: string) => {
       if (modules[name]) return;
       const file = [`${name.slice(2)}.ts`, `${name.slice(2)}.tsx`].find((candidate) => fs.existsSync(candidate));

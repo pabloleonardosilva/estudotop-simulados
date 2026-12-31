@@ -132,6 +132,7 @@ export default async function NovaQuestaoPage({
 
   return (
     <NovaQuestaoClient
+      key={bankTemplate?.id || "nova"}
       disciplines={data.disciplines}
       subjects={data.subjects}
       boards={data.boards}

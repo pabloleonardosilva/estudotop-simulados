@@ -4,6 +4,13 @@
 
 O EstudoTOP Simulados possui exatamente duas interfaces visuais oficiais: **Dark Premium** e **Clean Premium**. Diferenças de composição e estados funcionais são permitidas, mas nenhuma página deve criar uma terceira identidade visual.
 
+## Filtros e criação de questões no Simulado (30/12/2026; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
+
+- Os controles de filtro de questões têm fonte única: `app/components/questions/QuestionFilterControls.tsx`, usada pelo Banco, por Questões a Revisar e pela seleção do Simulado. Não criar cópias locais.
+- Os modais "Criar questão a partir de modelo" e "Criar questões manualmente" são Dark Premium: overlay escuro, `et-admin-dark-panel`, cabeçalho e rodapé fixos e rolagem interna. Os campos são os do `QuestionEditor` padrão.
+- `QuestionTemplatePicker` recebeu a variante `dark`; sem ela, a aparência anterior de `/questoes/nova` permanece.
+- Em questão nova, a falta de tópicos mostra só o aviso no topo do cartão, sem o destaque âmbar usado em questões existentes.
+
 ## Fonte da verdade
 
 - `app/globals.css`: contratos, tokens e aliases globais.

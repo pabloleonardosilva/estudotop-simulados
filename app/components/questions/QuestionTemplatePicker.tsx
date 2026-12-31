@@ -8,6 +8,7 @@ import PremiumInput from "../ui/PremiumInput";
 import SearchableSelect from "../ui/SearchableSelect";
 import PremiumSimpleSelect from "../ui/PremiumSimpleSelect";
 import { richTextToPlainText } from "@/lib/utils/rich-text";
+import { getTemplateDisciplineId, getTemplateSubjectIds } from "@/lib/questions/question-template";
 import { difficultyStars } from "@/lib/utils/difficulty-stars";
 import PremiumDifficultyStars from "@/app/components/questions/PremiumDifficultyStars";
 
@@ -29,6 +30,8 @@ export type TemplateQuestion = {
   year?: number | null;
   difficulty_level?: number | null;
   image_url?: string | null;
+  orgao?: string | null;
+  inspiration_board_id?: string | null;
   explanation_text?: string | null;
   subject_id?: string | null;
   discipline_id?: string | null;
@@ -60,6 +63,7 @@ export default function QuestionTemplatePicker({
   disciplines,
   subjects,
   boards,
+  dark = false,
   onClose,
   onSelect,
 }: {
@@ -68,6 +72,7 @@ export default function QuestionTemplatePicker({
   disciplines: Option[];
   subjects: Option[];
   boards: Option[];
+  dark?: boolean;
   onClose: () => void;
   onSelect: (question: TemplateQuestion) => void;
 }) {
@@ -118,14 +123,14 @@ export default function QuestionTemplatePicker({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/60 px-4 backdrop-blur-sm"
+          className={dark ? "fixed inset-0 z-[10001] flex items-center justify-center bg-slate-950/75 px-4 backdrop-blur-md" : "fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/60 px-4 backdrop-blur-sm"}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
         >
           <motion.div
-            className="flex max-h-[92vh] w-full max-w-6xl flex-col rounded-[2rem] border border-white/60 bg-white p-6 shadow-2xl shadow-slate-950/25"
+            className={dark ? "et-admin-dark-panel flex max-h-[92vh] w-full max-w-6xl flex-col p-6 text-white" : "flex max-h-[92vh] w-full max-w-6xl flex-col rounded-[2rem] border border-white/60 bg-white p-6 shadow-2xl shadow-slate-950/25"}
             initial={{ opacity: 0, y: 18, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
@@ -134,22 +139,23 @@ export default function QuestionTemplatePicker({
           >
             <div className="mb-5 flex items-start justify-between gap-4">
               <div className="flex items-start gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-950 text-amber-300">
+                <div className={dark ? "flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-orange-400/25 bg-orange-500/15 text-orange-300" : "flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-950 text-amber-300"}>
                   <FileQuestion size={22} />
                 </div>
                 <div>
-                  <h2 className="text-2xl font-semibold text-slate-950">Usar questão como modelo</h2>
-                  <p className="mt-1 text-sm text-slate-500">Escolha uma questão publicada para criar uma nova, sem alterar a original.</p>
+                  <h2 className={dark ? "text-2xl font-semibold text-white" : "text-2xl font-semibold text-slate-950"}>Usar questão como modelo</h2>
+                  <p className={dark ? "mt-1 text-sm text-white/50" : "mt-1 text-sm text-slate-500"}>Escolha uma questão publicada para criar uma nova, sem alterar a original.</p>
                 </div>
               </div>
-              <button type="button" onClick={onClose} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100">
+              <button type="button" onClick={onClose} className={dark ? "rounded-xl p-2 text-slate-400 transition hover:bg-white/10 hover:text-white" : "rounded-xl p-2 text-slate-400 hover:bg-slate-100"}>
                 <X size={18} />
               </button>
             </div>
 
-            <div className="grid gap-3 border-y border-slate-100 py-4 lg:grid-cols-6">
-              <PremiumInput label="Texto" value={search} icon={<Search size={15} />} onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)} placeholder="Codigo ou enunciado" />
+            <div className={dark ? "grid gap-3 border-y border-white/[0.07] py-4 sm:grid-cols-2 lg:grid-cols-6" : "grid gap-3 border-y border-slate-100 py-4 lg:grid-cols-6"}>
+              <PremiumInput variant={dark ? "jornada" : "light"} label="Texto" value={search} icon={<Search size={15} />} onChange={(event: ChangeEvent<HTMLInputElement>) => setSearch(event.target.value)} placeholder="Codigo ou enunciado" />
               <SearchableSelect
+                dark={dark}
                 label="Disciplina"
                 value={disciplineId}
                 onChange={(value) => { setDisciplineId(value); setSubjectId(""); }}
@@ -157,6 +163,7 @@ export default function QuestionTemplatePicker({
                 placeholder="Todas"
               />
               <SearchableSelect
+                dark={dark}
                 label="Assunto"
                 value={subjectId}
                 onChange={setSubjectId}
@@ -164,14 +171,16 @@ export default function QuestionTemplatePicker({
                 placeholder="Todos"
               />
               <SearchableSelect
+                dark={dark}
                 label="Banca"
                 value={boardId}
                 onChange={setBoardId}
                 options={boards.map((board) => ({ value: board.id, label: board.name }))}
                 placeholder="Todas"
               />
-              <PremiumInput label="Ano" value={year} inputMode="numeric" onChange={(event: ChangeEvent<HTMLInputElement>) => setYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Ex.: 2023" />
+              <PremiumInput variant={dark ? "jornada" : "light"} label="Ano" value={year} inputMode="numeric" onChange={(event: ChangeEvent<HTMLInputElement>) => setYear(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Ex.: 2023" />
               <PremiumSimpleSelect
+                dark={dark}
                 label="Dificuldade"
                 value={difficulty}
                 onChange={setDifficulty}
@@ -182,10 +191,10 @@ export default function QuestionTemplatePicker({
             <div className="mt-4 min-h-0 flex-1 overflow-y-auto pr-1">
               <div className="grid gap-3">
                 {filteredQuestions.length === 0 && (
-                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center">
-                    <FileQuestion className="mx-auto mb-3 text-slate-400" size={34} />
-                    <p className="font-semibold text-slate-900">Nenhuma questão publicada encontrada</p>
-                    <p className="mt-1 text-sm text-slate-500">Ajuste os filtros para buscar outro modelo.</p>
+                  <div className={dark ? "rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.035] p-8 text-center" : "rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center"}>
+                    <FileQuestion className={dark ? "mx-auto mb-3 text-white/35" : "mx-auto mb-3 text-slate-400"} size={34} />
+                    <p className={dark ? "font-semibold text-white" : "font-semibold text-slate-900"}>Nenhuma questão publicada encontrada</p>
+                    <p className={dark ? "mt-1 text-sm text-white/50" : "mt-1 text-sm text-slate-500"}>Ajuste os filtros para buscar outro modelo.</p>
                   </div>
                 )}
 
@@ -196,25 +205,26 @@ export default function QuestionTemplatePicker({
                       type="button"
                       key={question.id}
                       onClick={() => setSelectedId(question.id)}
-                      className={`rounded-2xl border p-4 text-left transition ${selected ? "border-orange-300 bg-orange-50 ring-4 ring-orange-100" : "border-slate-200 bg-white hover:border-orange-200"}`}
+                      className={`rounded-2xl border p-4 text-left transition ${dark ? (selected ? "border-orange-400/45 bg-orange-500/[0.09] ring-1 ring-orange-300/25" : "border-white/[0.07] bg-white/[0.03] hover:border-white/[0.14]") : selected ? "border-orange-300 bg-orange-50 ring-4 ring-orange-100" : "border-slate-200 bg-white hover:border-orange-200"}`}
                     >
                       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs font-semibold">
-                        <span className="rounded-full bg-slate-950 px-3 py-1 text-white">{question.code || "Sem codigo"}</span>
-                        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600">{question.exam_boards?.name || "Sem banca"}</span>
-                        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600">{[disciplines.find((discipline) => discipline.id === getTemplateDisciplineId(question))?.name || question.subjects?.disciplines?.name || "Sem disciplina", question.subjects?.name].filter(Boolean).join(" / ")}</span>
+                        <span className={dark ? "rounded-full bg-white px-3 py-1 text-slate-950" : "rounded-full bg-slate-950 px-3 py-1 text-white"}>{question.code || "Sem codigo"}</span>
+                        <span className={dark ? "rounded-full border border-white/[0.08] bg-white/[0.04] px-3 py-1 text-white/60" : "rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600"}>{question.exam_boards?.name || "Sem banca"}</span>
+                        <span className={dark ? "rounded-full border border-white/[0.08] bg-white/[0.04] px-3 py-1 text-white/60" : "rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600"}>{[disciplines.find((discipline) => discipline.id === getTemplateDisciplineId(question))?.name || question.subjects?.disciplines?.name || "Sem disciplina", question.subjects?.name].filter(Boolean).join(" / ")}</span>
                         <PremiumDifficultyStars value={question.difficulty_level} compact />
-                        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600">{question.year || "Sem ano"}</span>
+                        <span className={dark ? "rounded-full border border-white/[0.08] bg-white/[0.04] px-3 py-1 text-white/60" : "rounded-full border border-slate-200 bg-white px-3 py-1 text-slate-600"}>{question.year || "Sem ano"}</span>
                       </div>
-                      <p className="line-clamp-3 text-sm leading-6 text-slate-700">{richTextToPlainText(question.statement || "")}</p>
+                      <p className={dark ? "line-clamp-3 text-sm leading-6 text-white/75" : "line-clamp-3 text-sm leading-6 text-slate-700"}>{richTextToPlainText(question.statement || "")}</p>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            <div className="mt-5 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end">
-              <PremiumButton variant="secondary" onClick={onClose}>Cancelar</PremiumButton>
+            <div className={dark ? "mt-5 flex flex-col-reverse gap-3 border-t border-white/[0.07] pt-5 sm:flex-row sm:justify-end" : "mt-5 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end"}>
+              <PremiumButton variant={dark ? "dark" : "secondary"} onClick={onClose}>Cancelar</PremiumButton>
               <PremiumButton
+                variant={dark ? "dark-primary" : "primary"}
                 disabled={!selectedQuestion}
                 icon={<CheckCircle2 size={18} />}
                 onClick={() => {
@@ -229,38 +239,6 @@ export default function QuestionTemplatePicker({
       )}
     </AnimatePresence>
   );
-}
-
-export function getTemplateSubjectIds(question: TemplateQuestion) {
-  const ids = new Set<string>();
-  if (question.subjects?.id) ids.add(question.subjects.id);
-  (question.question_subjects || []).forEach((item) => {
-    if (item.subjects?.id) ids.add(item.subjects.id);
-  });
-  return Array.from(ids);
-}
-
-export function getTemplateDisciplineId(question: TemplateQuestion) {
-  return (
-    question.discipline_id ||
-    question.question_subjects?.[0]?.subjects?.discipline_id ||
-    question.question_subjects?.[0]?.subjects?.disciplines?.id ||
-    question.subjects?.discipline_id ||
-    question.subjects?.disciplines?.id ||
-    ""
-  );
-}
-
-export function getTemplateAlternatives(question: TemplateQuestion) {
-  return [...(question.question_alternatives || [])]
-    .sort((a, b) => Number(a.order_number || 0) - Number(b.order_number || 0))
-    .map((alternative, index) => ({
-      label: alternative.label || String.fromCharCode(65 + index),
-      text: alternative.text || "",
-      image_url: alternative.image_url || "",
-      is_correct: Boolean(alternative.is_correct),
-      showImage: Boolean(alternative.image_url),
-    }));
 }
 
 function getSubjectIds(question: TemplateQuestion) {

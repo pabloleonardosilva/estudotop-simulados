@@ -1,7 +1,5 @@
 "use client";
 
-import { sortTextOptions } from "@/app/lib/utils/sort";
-
 import PremiumDifficultyStars from "@/app/components/questions/PremiumDifficultyStars";
 import QuestionCodePopupLink from "@/app/components/questions/QuestionCodePopupLink";
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -26,14 +24,13 @@ import {
   ImageIcon,
   ListChecks,
   ListPlus,
+  Loader2,
   Pencil,
   Printer,
   Plus,
   Save,
-  Search,
   Send,
   Settings2,
-  Star,
   Target,
   Trophy,
   RotateCcw,
@@ -50,28 +47,36 @@ import PremiumSimpleSelect from "../../../components/ui/PremiumSimpleSelect";
 import SearchableSelect from "../../../components/ui/SearchableSelect";
 import SimuladoCard from "../../components/SimuladoCard";
 import SimuladoShell from "../../components/SimuladoShell";
-import QuestionActionModal, { type QuestionActionModalState } from "../../../components/questions/QuestionActionModal";
-import EvaluatedTopicsInput from "../../../components/questions/EvaluatedTopicsInput";
-import RichTextEditor from "../../../components/questions/RichTextEditor";
+import {
+  BoardFilterDropdown,
+  DifficultyFilterDropdown,
+  MissingTopicsFilter,
+  OrgaoFilterDropdown,
+  QuestionSearchField,
+  SelectedFilterTags,
+  SimpleSelectDropdown,
+  SubjectFilterDropdown,
+  TopicFilterDropdown,
+  YearFilterDropdown,
+} from "@/app/components/questions/QuestionFilterControls";
+import SimuladoQuestionComposer from "../../components/SimuladoQuestionComposer";
+import { topicInFilterScope } from "@/lib/questions/question-filters";
+import {
+  applyPickerFilterPatch,
+  buildPickerResults,
+  EMPTY_PICKER_FILTERS,
+  findEstudoTopBoardId,
+  hasActivePickerFilters,
+  paginatePickerQuestions,
+  PICKER_QUESTIONS_PER_PAGE,
+  type SimuladoPickerFilters,
+} from "@/lib/questions/simulado-question-picker";
 import { isQuestionImagePending } from "@/lib/questions/image-pending";
 import { hasEvaluatedTopics, normalizeEvaluatedTopics } from "@/lib/questions/evaluated-topics";
 import { adminFetch } from "@/app/lib/supabase/adminFetch";
-import QuestionTemplatePicker, {
-  getTemplateAlternatives,
-  getTemplateDisciplineId,
-  getTemplateSubjectIds,
-  type TemplateQuestion,
-} from "../../../components/questions/QuestionTemplatePicker";
+import type { TemplateQuestion } from "../../../components/questions/QuestionTemplatePicker";
 
 const OWL_MARK = "\u{1F989}\uFE0F";
-
-const DIFFICULTY_LEVEL_LABELS: Record<number, string> = {
-  1: "Muito f\u00E1cil",
-  2: "F\u00E1cil",
-  3: "M\u00E9dia",
-  4: "Dif\u00EDcil",
-  5: "Muito dif\u00EDcil",
-};
 
 function normalizeSubjectDisplayName(value: string | null | undefined) {
   const text = String(value || "").trim().replace(/\s+/g, " ");
@@ -110,7 +115,6 @@ function richHtml(value?: string | null): string {
 
 import type { BankQuestion, Discipline, ExamBoard, Simulado, SimuladoPayload, SimuladoQuestion, Subject } from "../../types";
 import { difficultyLabel, resolveOwlHelpLimit, scoringLabel, stripHtml } from "../../utils";
-import { normalizeBoardComparableName, normalizeTopicComparableName } from "@/lib/utils/text";
 import { qCard } from "@/lib/ui/question-tokens";
 
 type Feedback = { type: "success" | "error" | "warning"; title: string; message: string } | null;
@@ -165,116 +169,18 @@ function getBankQuestionSubjects(question: BankQuestion) {
   return Array.from(map.values());
 }
 
-function getBankQuestionSubjectIds(question: BankQuestion) {
-  return getBankQuestionSubjects(question).map((subject) => subject.id).filter(Boolean);
-}
-
-function getBankQuestionDisciplineIds(question: BankQuestion) {
-  return Array.from(new Set(
-    [
-      question.discipline_id || "",
-      ...getBankQuestionSubjects(question).map((subject) => subject.discipline_id || subject.disciplines?.id || ""),
-    ].filter(Boolean),
-  ));
+function countQuestionsBySubject(questions: BankQuestion[]) {
+  const counts = new Map<string, number>();
+  questions.forEach((question) => {
+    // Sem Assunto, a questão é contada no nível da própria Disciplina.
+    const labels = getBankQuestionSubjects(question).map((subject) => normalizeSubjectDisplayName(subject.name)).filter(Boolean);
+    if (labels.length === 0 && question.discipline?.name) labels.push(question.discipline.name);
+    labels.forEach((label) => counts.set(label, (counts.get(label) || 0) + 1));
+  });
+  return counts;
 }
 
 type BankTopic = { id: string; name: string; subject_id: string | null; discipline_id: string };
-
-// Com Assunto(s): tópicos desses Assuntos. Só com Disciplina: tópicos diretos dela.
-function topicInFilterScope(topic: BankTopic, disciplineId: string, subjectIds: string[]) {
-  if (subjectIds.length > 0) return Boolean(topic.subject_id) && subjectIds.includes(topic.subject_id as string);
-  return Boolean(disciplineId) && topic.subject_id === null && topic.discipline_id === disciplineId;
-}
-
-function getBankQuestionSubjectSearchText(question: BankQuestion) {
-  return getBankQuestionSubjects(question)
-    .map((subject) => subject.name || "")
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-}
-
-// Tópicos não têm FK em questions: evaluated_topics guarda o NOME do tópico
-// (texto), sincronizado por trigger de banco com a tabela topics por assunto
-// + nome normalizado (ver normalizeTopicComparableName). Este mapa traduz,
-// uma única vez por render, o texto de cada questão para os IDs reais de
-// topics — restrito aos assuntos da própria questão, para não colidir com
-// tópicos homônimos de outro assunto.
-// Questão sem Assunto usa o catálogo de tópicos diretos da própria Disciplina.
-function buildTopicIdsByQuestion(questions: BankQuestion[], topics: BankTopic[]) {
-  const topicsBySubject = new Map<string, Map<string, string>>();
-  const directTopicsByDiscipline = new Map<string, Map<string, string>>();
-  topics.forEach((topic) => {
-    const buckets = topic.subject_id ? topicsBySubject : directTopicsByDiscipline;
-    const key = topic.subject_id || topic.discipline_id;
-    const bucket = buckets.get(key) || new Map<string, string>();
-    bucket.set(normalizeTopicComparableName(topic.name), topic.id);
-    buckets.set(key, bucket);
-  });
-
-  const map = new Map<string, string[]>();
-  questions.forEach((question) => {
-    const evaluated = Array.isArray(question.evaluated_topics) ? question.evaluated_topics : [];
-    if (evaluated.length === 0) {
-      map.set(question.id, []);
-      return;
-    }
-    const qSubjectIds = getBankQuestionSubjectIds(question);
-    const ids = new Set<string>();
-    const buckets = qSubjectIds.length > 0
-      ? qSubjectIds.map((subjectId) => topicsBySubject.get(subjectId))
-      : [question.discipline_id ? directTopicsByDiscipline.get(question.discipline_id) : undefined];
-    buckets.forEach((bucket) => {
-      if (!bucket) return;
-      evaluated.forEach((name) => {
-        const topicId = bucket.get(normalizeTopicComparableName(name));
-        if (topicId) ids.add(topicId);
-      });
-    });
-    map.set(question.id, Array.from(ids));
-  });
-
-  return map;
-}
-
-function questionMatchesBankFilters(question: BankQuestion, opts: {
-  term: string;
-  disciplineId: string;
-  subjectIds: string[];
-  topicIds?: string[];
-  topicIdsByQuestion?: Map<string, string[]>;
-  boardIds: string[];
-  difficultyLevels: string[];
-  yearFilters: string[];
-  questionType: string;
-  missingTopics?: boolean;
-  excludedQuestionIds?: Set<string> | null;
-}) {
-  const text = stripHtml(question.statement || "").toLowerCase();
-  const code = String(question.code || "").toLowerCase();
-  const boardName = String(question.exam_boards?.name || "").toLowerCase();
-  const subjectName = getBankQuestionSubjectSearchText(question);
-  const questionDisciplineIds = getBankQuestionDisciplineIds(question);
-  const questionSubjectIds = getBankQuestionSubjectIds(question);
-  const questionBoardId = question.exam_boards?.id || "";
-  const type = isTrueFalseBankQuestion(question) ? "true_false" : "multiple_choice";
-  const status = question.status || "";
-  const topicIds = opts.topicIds || [];
-
-  return (
-    ["published", "active"].includes(status) &&
-    (!opts.term || text.includes(opts.term) || code.includes(opts.term) || boardName.includes(opts.term) || subjectName.includes(opts.term)) &&
-    (!opts.disciplineId || questionDisciplineIds.includes(opts.disciplineId)) &&
-    (opts.subjectIds.length === 0 || opts.subjectIds.some((id) => questionSubjectIds.includes(id))) &&
-    (topicIds.length === 0 || (opts.topicIdsByQuestion?.get(question.id) || []).some((id) => topicIds.includes(id))) &&
-    (opts.boardIds.length === 0 || opts.boardIds.includes(questionBoardId)) &&
-    (opts.difficultyLevels.length === 0 || opts.difficultyLevels.includes(String(question.difficulty_level || ""))) &&
-    (opts.yearFilters.length === 0 || opts.yearFilters.includes(String(question.year || ""))) &&
-    (!opts.questionType || type === opts.questionType) &&
-    (!opts.missingTopics || !hasEvaluatedTopics(question.evaluated_topics)) &&
-    (!opts.excludedQuestionIds || !opts.excludedQuestionIds.has(question.id))
-  );
-}
 
 function normalizeConfigSnapshot(payload: SimuladoPayload) {
   return JSON.stringify({
@@ -329,18 +235,6 @@ function buildAutoDescription({
 
   return `${subject}, ${questions}, ${duration}, ${model}.`;
 }
-
-type ManualAlternative = {
-  label: string;
-  text: string;
-  is_correct: boolean;
-};
-
-const defaultAlternatives: ManualAlternative[] = ["A", "B", "C", "D"].map((label) => ({
-  label,
-  text: "",
-  is_correct: label === "A",
-}));
 
 export default function EditarSimuladoClient({
   simulado,
@@ -411,7 +305,17 @@ export default function EditarSimuladoClient({
   }));
   const [savedQuestionSnapshot, setSavedQuestionSnapshot] = useState(() => normalizeQuestionSnapshot(initialRelations || []));
 
+  // Com a seleção aberta, a lista local (confirmada pelo servidor a cada adição)
+  // é a mais atual: um refresh pedido antes não pode devolver à lista uma questão
+  // recém-vinculada. A sincronização acontece ao fechar.
+  const bankOpenRef = useRef(false);
+  const refreshOnCloseRef = useRef(false);
+
   useEffect(() => {
+    if (bankOpenRef.current) {
+      refreshOnCloseRef.current = true;
+      return;
+    }
     setRelations(initialRelations || []);
     setSavedQuestionSnapshot(normalizeQuestionSnapshot(initialRelations || []));
   }, [initialRelations]);
@@ -420,8 +324,12 @@ export default function EditarSimuladoClient({
   const [showQuestionOriginModal, setShowQuestionOriginModal] = useState(false);
   const [showBankModal, setShowBankModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
+  const [addingIds, setAddingIds] = useState<string[]>([]);
+  const addingIdsRef = useRef<Set<string>>(new Set());
+  const [bankNotice, setBankNotice] = useState<string | null>(null);
   const [bankQuestions, setBankQuestions] = useState<BankQuestion[]>([]);
   const [topics, setTopics] = useState<BankTopic[]>([]);
+  const [topicsLoadError, setTopicsLoadError] = useState(false);
   const [jornadaQuestionIds, setJornadaQuestionIds] = useState<Record<string, string[]>>({});
   const [bankQuestionsLoaded, setBankQuestionsLoaded] = useState(false);
   const [loadingBankQuestions, setLoadingBankQuestions] = useState(false);
@@ -450,25 +358,30 @@ export default function EditarSimuladoClient({
   const currentQuestionSnapshot = useMemo(() => normalizeQuestionSnapshot(relations), [relations]);
   const questionsDirty = currentQuestionSnapshot !== savedQuestionSnapshot;
 
-  const [search, setSearch] = useState("");
-  const [disciplineId, setDisciplineId] = useState("");
-  const [subjectIds, setSubjectIds] = useState<string[]>([]);
-  const [topicIds, setTopicIds] = useState<string[]>([]);
-  const [boardIds, setBoardIds] = useState<string[]>([]);
-  const [difficultyLevels, setDifficultyLevels] = useState<string[]>([]);
-  const [yearFilters, setYearFilters] = useState<string[]>([]);
-  const [questionType, setQuestionType] = useState("");
-  const [missingTopicsOnly, setMissingTopicsOnly] = useState(false);
-  const [excludeJornadaId, setExcludeJornadaId] = useState("");
+  const [pickerFilters, setPickerFilters] = useState<SimuladoPickerFilters>(EMPTY_PICKER_FILTERS);
+
+  // Falha aqui não impede a seleção: só o filtro de Tópico fica indisponível, com aviso.
+  async function loadTopics() {
+    try {
+      const response = await adminFetch("/api/admin/topics");
+      const result = await response.json() as { ok?: boolean; topics?: BankTopic[] };
+      if (!response.ok || result.ok === false) throw new Error("topics");
+      setTopics(result.topics || []);
+      setTopicsLoadError(false);
+    } catch {
+      setTopics([]);
+      setTopicsLoadError(true);
+    }
+  }
 
   async function loadBankQuestions() {
     if (bankQuestionsLoaded) return true;
 
     setLoadingBankQuestions(true);
     try {
-      const [response, topicsResponse] = await Promise.all([
+      const [response] = await Promise.all([
         adminFetch("/api/admin/questions?context=simulado-editor"),
-        adminFetch("/api/admin/topics"),
+        loadTopics(),
       ]);
       const result = await response.json() as {
         ok?: boolean;
@@ -480,13 +393,7 @@ export default function EditarSimuladoClient({
         throw new Error(result.message || "Não foi possível carregar o banco de questões.");
       }
 
-      const topicsResult = await topicsResponse.json() as {
-        ok?: boolean;
-        topics?: BankTopic[];
-      };
-
       setBankQuestions(result.questions || []);
-      setTopics(topicsResponse.ok && topicsResult.ok !== false ? topicsResult.topics || [] : []);
       setJornadaQuestionIds(result.jornadaQuestionIds || {});
       setBankQuestionsLoaded(true);
       return true;
@@ -503,166 +410,41 @@ export default function EditarSimuladoClient({
   }
 
   async function openBankModal() {
-    if (await loadBankQuestions()) setShowBankModal(true);
+    if (!(await loadBankQuestions())) return;
+    bankOpenRef.current = true;
+    setBankNotice(null);
+    setShowBankModal(true);
+  }
+
+  function closeBankModal() {
+    bankOpenRef.current = false;
+    setShowBankModal(false);
+    setBankNotice(null);
+    if (refreshOnCloseRef.current) {
+      refreshOnCloseRef.current = false;
+      router.refresh();
+    }
   }
 
   async function openManualModal() {
     if (await loadBankQuestions()) setShowManualModal(true);
   }
 
-  const excludedQuestionIds = useMemo(() => {
-    if (!excludeJornadaId) return null;
-    return new Set(jornadaQuestionIds[excludeJornadaId] || []);
-  }, [excludeJornadaId, jornadaQuestionIds]);
-
-  const filteredSubjects = useMemo(
-    () => (disciplineId ? subjects.filter((subject) => subject.discipline_id === disciplineId) : subjects),
-    [subjects, disciplineId],
-  );
-
-  const topicIdsByQuestion = useMemo(
-    () => buildTopicIdsByQuestion(bankQuestions, topics),
-    [bankQuestions, topics],
-  );
-
   useEffect(() => {
-    setTopicIds((current) => {
-      if (current.length === 0) return current;
-      const validIds = new Set(topics.filter((topic) => topicInFilterScope(topic, disciplineId, subjectIds)).map((topic) => topic.id));
-      const filtered = current.filter((id) => validIds.has(id));
-      return filtered.length === current.length ? current : filtered;
-    });
-  }, [disciplineId, subjectIds, topics]);
+    if (!bankNotice) return;
+    const timer = window.setTimeout(() => setBankNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [bankNotice]);
 
-  const filteredQuestions = useMemo(() => {
-    const term = search.toLowerCase().trim();
-    return bankQuestions.filter((question) => questionMatchesBankFilters(question, {
-      term,
-      disciplineId,
-      subjectIds,
-      topicIds,
-      topicIdsByQuestion,
-      boardIds,
-      difficultyLevels,
-      yearFilters,
-      questionType,
-      missingTopics: missingTopicsOnly,
-      excludedQuestionIds,
-    }));
-  }, [bankQuestions, search, disciplineId, subjectIds, topicIds, topicIdsByQuestion, boardIds, difficultyLevels, yearFilters, questionType, missingTopicsOnly, excludedQuestionIds]);
-
-  const bankQuestionsForCounts = useMemo(() => {
-    const term = search.toLowerCase().trim();
-    return bankQuestions.filter((question) => questionMatchesBankFilters(question, {
-      term,
-      disciplineId,
-      subjectIds: [],
-      topicIds,
-      topicIdsByQuestion,
-      boardIds: [],
-      difficultyLevels,
-      yearFilters,
-      questionType,
-      missingTopics: missingTopicsOnly,
-      excludedQuestionIds,
-    }));
-  }, [bankQuestions, search, disciplineId, topicIds, topicIdsByQuestion, difficultyLevels, yearFilters, questionType, missingTopicsOnly, excludedQuestionIds]);
-
-  const subjectCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    bankQuestionsForCounts.forEach((question) => {
-      getBankQuestionSubjectIds(question).forEach((id) => {
-        counts.set(id, (counts.get(id) || 0) + 1);
-      });
-    });
-    return counts;
-  }, [bankQuestionsForCounts]);
-
-  const topicCounts = useMemo(() => {
-    const term = search.toLowerCase().trim();
-    const counts = new Map<string, number>();
-    bankQuestions.filter((question) => questionMatchesBankFilters(question, {
-      term,
-      disciplineId,
-      subjectIds,
-      boardIds,
-      difficultyLevels,
-      yearFilters,
-      questionType,
-      missingTopics: missingTopicsOnly,
-      excludedQuestionIds,
-    })).forEach((question) => {
-      (topicIdsByQuestion.get(question.id) || []).forEach((id) => {
-        counts.set(id, (counts.get(id) || 0) + 1);
-      });
-    });
-    return counts;
-  }, [bankQuestions, search, disciplineId, subjectIds, boardIds, difficultyLevels, yearFilters, questionType, missingTopicsOnly, excludedQuestionIds, topicIdsByQuestion]);
-
-  const availableTopicsForFilter = useMemo(() => {
-    return topics.filter((topic) =>
-      topicInFilterScope(topic, disciplineId, subjectIds) &&
-      ((topicCounts.get(topic.id) || 0) > 0 || topicIds.includes(topic.id)),
-    );
-  }, [topics, disciplineId, subjectIds, topicCounts, topicIds]);
+  const linkedQuestionIds = useMemo(() => new Set(relations.map((relation) => relation.question_id)), [relations]);
 
   const currentSubjectDistribution = useMemo(() => {
-    const counts = new Map<string, number>();
-    relations.forEach((relation) => {
-      const question = relation.questions;
-      if (!question) return;
-      const subjects = getBankQuestionSubjects(question);
-      const displaySubjects = subjects.length ? subjects : ([question.subjects].filter(Boolean) as (Subject & { disciplines?: Discipline | null })[]);
-      // Sem Assunto, a questão é contada no nível da própria Disciplina.
-      const labels = displaySubjects.map((subjectItem) => normalizeSubjectDisplayName(subjectItem?.name)).filter(Boolean);
-      if (labels.length === 0 && question.discipline?.name) labels.push(question.discipline.name);
-      labels.forEach((label) => counts.set(label, (counts.get(label) || 0) + 1));
-    });
+    const counts = countQuestionsBySubject(relations.map((relation) => relation.questions).filter((question): question is BankQuestion => Boolean(question)));
 
     return Array.from(counts.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   }, [relations]);
-
-  const boardCounts = useMemo(() => {
-    const term = search.toLowerCase().trim();
-    const counts = new Map<string, number>();
-    bankQuestions.filter((question) => questionMatchesBankFilters(question, {
-      term,
-      disciplineId,
-      subjectIds,
-      topicIds,
-      topicIdsByQuestion,
-      boardIds: [],
-      difficultyLevels,
-      yearFilters,
-      questionType,
-    })).forEach((question) => {
-      const id = question.exam_boards?.id || "";
-      if (!id) return;
-      counts.set(id, (counts.get(id) || 0) + 1);
-    });
-    return counts;
-  }, [bankQuestions, search, disciplineId, subjectIds, topicIds, topicIdsByQuestion, difficultyLevels, yearFilters, questionType]);
-
-  const availableYears = useMemo(() => {
-    const term = search.toLowerCase().trim();
-    const years = new Set<string>();
-    bankQuestions.filter((question) => questionMatchesBankFilters(question, {
-      term,
-      disciplineId,
-      subjectIds,
-      topicIds,
-      topicIdsByQuestion,
-      boardIds,
-      difficultyLevels,
-      yearFilters: [],
-      questionType,
-    })).forEach((question) => {
-      if (question.year) years.add(String(question.year));
-    });
-    return Array.from(years).sort((a, b) => Number(b) - Number(a));
-  }, [bankQuestions, search, disciplineId, subjectIds, topicIds, topicIdsByQuestion, boardIds, difficultyLevels, questionType]);
 
   function update<K extends keyof SimuladoPayload>(key: K, value: SimuladoPayload[K]) {
     setForm((current) => {
@@ -744,8 +526,70 @@ export default function EditarSimuladoClient({
     }
   }
 
+  // Vincula e só atualiza a tela depois da confirmação do servidor, com os
+  // vínculos reais que ele devolve. Repetir a chamada é seguro: o servidor
+  // ignora o que já está no simulado.
+  async function linkQuestions(questions: BankQuestion[]) {
+    const response = await adminFetch(`/api/admin/simulados/${simulado.id}/questions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question_ids: questions.map((question) => question.id) }),
+    });
+    const result = await response.json() as { ok?: boolean; message?: string; relations?: Omit<SimuladoQuestion, "questions">[] };
+
+    if (!response.ok || !result.ok) {
+      throw new Error(result.message || "Erro ao adicionar questões.");
+    }
+
+    const linkById = new Map((result.relations || []).map((relation) => [relation.question_id, relation]));
+    if (questions.some((question) => !linkById.has(question.id))) {
+      throw new Error("O servidor não confirmou o vínculo de todas as questões.");
+    }
+
+    const linkedNow = new Set(questions.map((question) => question.id));
+    setRelations((current) => {
+      const present = new Set(current.map((relation) => relation.question_id));
+      const added = questions
+        .filter((question) => !present.has(question.id))
+        .map((question, index) => ({
+          ...linkById.get(question.id)!,
+          order_number: current.length + index + 1,
+          questions: question,
+        }));
+      return [...current, ...added];
+    });
+    setSelectedIds((current) => current.filter((id) => !linkedNow.has(id)));
+    refreshOnCloseRef.current = true;
+    return result.message;
+  }
+
+  async function addSingleQuestion(question: BankQuestion) {
+    if (saving || addingIdsRef.current.has(question.id) || linkedQuestionIds.has(question.id)) return;
+
+    addingIdsRef.current.add(question.id);
+    setAddingIds(Array.from(addingIdsRef.current));
+    try {
+      await linkQuestions([question]);
+      setBankNotice(`Questão ${question.code || ""} adicionada ao simulado.`.replace("  ", " "));
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        title: "Não foi possível adicionar",
+        message: error instanceof Error ? error.message : "Erro ao adicionar a questão.",
+      });
+    } finally {
+      addingIdsRef.current.delete(question.id);
+      setAddingIds(Array.from(addingIdsRef.current));
+    }
+  }
+
   async function addSelected() {
-    if (selectedIds.length === 0) {
+    const questions = selectedIds
+      .filter((id) => !linkedQuestionIds.has(id))
+      .map((id) => bankQuestions.find((question) => question.id === id))
+      .filter((question): question is BankQuestion => Boolean(question));
+
+    if (questions.length === 0) {
       setFeedback({ type: "warning", title: "Selecione questões", message: "Selecione pelo menos uma questão." });
       return;
     }
@@ -753,43 +597,14 @@ export default function EditarSimuladoClient({
     setSaving(true);
 
     try {
-      const response = await adminFetch(`/api/admin/simulados/${simulado.id}/questions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question_ids: selectedIds }),
-      });
-      const result = await response.json();
-
-      if (!response.ok || !result.ok) {
-        throw new Error(result.message || "Erro ao adicionar questões.");
-      }
-
-      const currentCount = relations.length;
-      const newRelations = selectedIds
-        .map((questionId, index) => {
-          const question = bankQuestions.find((item) => item.id === questionId);
-          if (!question) return null;
-          return {
-            id: `temp-${questionId}`,
-            simulado_id: simulado.id,
-            question_id: questionId,
-            order_number: currentCount + index + 1,
-            points: 1,
-            status: "active" as const,
-            questions: question,
-          };
-        })
-        .filter(Boolean) as SimuladoQuestion[];
-
-      setRelations((current) => [...current, ...newRelations]);
+      const message = await linkQuestions(questions);
       setSelectedIds([]);
-      setShowBankModal(false);
-      setFeedback({ type: "success", title: "Questões adicionadas", message: result.message || "Questões vinculadas." });
-      router.refresh();
+      closeBankModal();
+      setFeedback({ type: "success", title: "Questões adicionadas", message: message || "Questões vinculadas." });
     } catch (error) {
       setFeedback({
         type: "error",
-        title: "Nao foi possivel adicionar",
+        title: "Não foi possível adicionar",
         message: error instanceof Error ? error.message : "Erro ao adicionar questões.",
       });
     } finally {
@@ -1038,84 +853,68 @@ export default function EditarSimuladoClient({
 
       {showBankModal && (
         <QuestionBankModal
-          questions={filteredQuestions}
           allQuestions={bankQuestions}
+          linkedQuestionIds={linkedQuestionIds}
           currentQuestions={relations.map((relation) => relation.questions).filter(Boolean) as BankQuestion[]}
+          linkedCount={relations.length}
           selectedIds={selectedIds}
+          addingIds={addingIds}
+          saving={saving}
+          notice={bankNotice}
           targetQuestionCount={form.question_count}
           onToggle={(id) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
-          onClose={() => setShowBankModal(false)}
+          onClose={closeBankModal}
           onAdd={addSelected}
+          onAddSingle={addSingleQuestion}
           disciplines={disciplines}
-          subjects={filteredSubjects}
+          subjects={subjects}
           boards={boards}
-          search={search}
-          setSearch={setSearch}
-          disciplineId={disciplineId}
-          setDisciplineId={(value) => {
-            setDisciplineId(value);
-            setSubjectIds([]);
-            setTopicIds([]);
-          }}
-          subjectIds={subjectIds}
-          setSubjectIds={setSubjectIds}
-          topics={availableTopicsForFilter}
-          topicIds={topicIds}
-          setTopicIds={setTopicIds}
-          boardIds={boardIds}
-          setBoardIds={setBoardIds}
-          difficultyLevels={difficultyLevels}
-          setDifficultyLevels={setDifficultyLevels}
-          yearFilters={yearFilters}
-          setYearFilters={setYearFilters}
-          availableYears={availableYears}
-          questionType={questionType}
-          setQuestionType={setQuestionType}
-          missingTopicsOnly={missingTopicsOnly}
-          setMissingTopicsOnly={setMissingTopicsOnly}
+          topics={topics}
+          topicsLoadError={topicsLoadError}
+          onRetryTopics={() => { void loadTopics(); }}
           jornadas={jornadas}
-          excludeJornadaId={excludeJornadaId}
-          setExcludeJornadaId={setExcludeJornadaId}
-          subjectCounts={subjectCounts}
-          topicCounts={topicCounts}
-          boardCounts={boardCounts}
-          onUseAsTemplate={(question) => {
-            setTemplateQuestionForManual(question as unknown as TemplateQuestion);
-            setShowBankModal(false);
-            setShowManualModal(true);
-          }}
+          jornadaQuestionIds={jornadaQuestionIds}
+          filters={pickerFilters}
+          onFiltersChange={setPickerFilters}
+          onUseAsTemplate={(question) => setTemplateQuestionForManual({
+            ...question,
+            question_type: isTrueFalseBankQuestion(question) ? "true_false" : "multiple_choice",
+          } as unknown as TemplateQuestion)}
         />
       )}
 
-      {showManualModal && (
-        <ManualQuestionsModal
-          simuladoId={simulado.id}
+      {(showManualModal || templateQuestionForManual) && (
+        <SimuladoQuestionComposer
+          template={templateQuestionForManual}
           disciplines={disciplines}
           subjects={subjects}
           boards={boards}
           modelQuestions={bankQuestions as unknown as TemplateQuestion[]}
-          initialTemplateQuestion={templateQuestionForManual}
+          linkQuestions={async (questions) => { await linkQuestions(questions); }}
+          onSavedToBank={(question) => {
+            // A lista de seleção só tem questões publicadas.
+            if (question.status === "published") setBankQuestions((current) => [question, ...current]);
+          }}
           onClose={() => {
             setShowManualModal(false);
             setTemplateQuestionForManual(null);
           }}
-          onCreated={(questions) => {
-            setRelations((current) => [
-              ...current,
-              ...questions.map((question, index) => ({
-                id: `temp-${question.id}`,
-                simulado_id: simulado.id,
-                question_id: question.id,
-                order_number: current.length + index + 1,
-                points: 1,
-                status: "active" as const,
-                questions: question,
-              })),
-            ]);
+          onLinked={(questions, warning) => {
             setShowManualModal(false);
             setTemplateQuestionForManual(null);
-            setFeedback({ type: "success", title: "Questões adicionadas", message: `${questions.length} questão(ões) salva(s) no Banco e vinculada(s) ao simulado.` });
-            router.refresh();
+            if (bankOpenRef.current && !warning) {
+              setBankNotice(`Questão ${questions[0]?.code || ""} criada e adicionada ao simulado.`.replace("  ", " "));
+              return;
+            }
+            setFeedback({
+              type: warning ? "warning" : "success",
+              title: "Questões adicionadas",
+              message: `${questions.length} questão(ões) salva(s) no Banco e vinculada(s) ao simulado.${warning ? ` ${warning}` : ""}`,
+            });
+            if (!bankOpenRef.current) {
+              refreshOnCloseRef.current = false;
+              router.refresh();
+            }
           }}
         />
       )}
@@ -1934,292 +1733,100 @@ function SendToSimuladoModal({
   );
 }
 
-function DarkDropdownShell({
-  label,
-  summary,
-  children,
-}: {
-  label: string;
-  summary: string;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handleOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, [open]);
-
-  return (
-    <div ref={containerRef} className={`relative ${open ? "z-[10000]" : ""}`}>
-      <p className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.16em] text-white/40">{label}</p>
-      <button
-        type="button"
-        onClick={() => setOpen((current) => !current)}
-        className="group flex h-12 w-full items-center justify-between rounded-2xl border border-white/[0.08] bg-[#0D1926] px-4 text-left text-sm font-semibold text-white/80 outline-none transition hover:border-white/[0.15]"
-      >
-        <span className="truncate">{summary}</span>
-        <ChevronDown size={16} className={`shrink-0 text-white/30 transition duration-200 group-hover:text-orange-400 ${open ? "rotate-180 text-orange-400" : ""}`} />
-      </button>
-      {open && (
-        <div className="absolute left-0 right-0 top-full z-[10001] mt-2 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0D1B2E] shadow-2xl shadow-black/50 backdrop-blur-xl">
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function DarkSingleDropdown({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-}) {
-  options = sortTextOptions(options);
-  const selected = options.find((item) => item.value === value)?.label || options[0]?.label || "Todos";
-  return (
-    <DarkDropdownShell label={label} summary={selected}>
-      <div className="max-h-72 overflow-y-auto p-2">
-        {options.map((option) => {
-          const active = option.value === value;
-          return (
-            <button
-              key={option.value || "all"}
-              type="button"
-              onClick={() => onChange(option.value)}
-              className={`flex w-full items-center justify-between rounded-xl border px-4 py-2.5 text-left text-sm font-semibold transition ${active ? "border-orange-500/30 bg-orange-500/[0.12] text-orange-100" : "border-transparent text-white/60 hover:border-white/[0.07] hover:bg-white/[0.04] hover:text-white/80"}`}
-            >
-              <span className="truncate">{option.label}</span>
-              {active && <CheckCircle2 size={15} />}
-            </button>
-          );
-        })}
-      </div>
-    </DarkDropdownShell>
-  );
-}
-
-function DarkMultiDropdown({
-  label,
-  values,
-  onChange,
-  options,
-  placeholder,
-  disabled = false,
-}: {
-  label: string;
-  values: string[];
-  onChange: (values: string[]) => void;
-  options: { value: string; label: string; node?: ReactNode; count?: number }[];
-  placeholder: string;
-  disabled?: boolean;
-}) {
-  options = label === "Ano" || label === "Dificuldade" ? options : sortTextOptions(options);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const filtered = options.filter((option) => option.label.toLowerCase().includes(query.toLowerCase().trim()));
-  const selectedLabels = options.filter((option) => values.includes(option.value)).map((option) => option.label);
-  const summary = selectedLabels.length === 0 ? placeholder : selectedLabels.length === 1 ? selectedLabels[0] : `${selectedLabels.length} selecionados`;
-
-  useEffect(() => {
-    if (!open) return;
-    const focusTimer = window.setTimeout(() => searchInputRef.current?.focus(), 0);
-    function handleOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  function toggle(value: string) {
-    onChange(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
-    window.setTimeout(() => searchInputRef.current?.focus(), 0);
-  }
-
-  return (
-    <div ref={containerRef} className={`relative ${open ? "z-[10000]" : ""}`}>
-      <p className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.16em] text-white/40">{label}</p>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
-        className="group flex h-12 w-full items-center justify-between rounded-2xl border border-white/[0.08] bg-[#0D1926] px-4 text-left text-sm font-semibold text-white/80 outline-none transition hover:border-white/[0.15] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-white/[0.08]"
-      >
-        <span className="truncate">{summary}</span>
-        <ChevronDown size={16} className={`shrink-0 text-white/30 transition duration-200 group-hover:text-orange-400 ${open ? "rotate-180 text-orange-400" : ""}`} />
-      </button>
-      {open && !disabled && (
-        <div className="absolute left-0 right-0 top-full z-[10001] mt-2 rounded-2xl border border-white/[0.09] bg-[#0D1B2E] shadow-2xl shadow-black/50 backdrop-blur-xl">
-          <div className="border-b border-white/[0.06] p-2">
-            <div className="relative">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-orange-300" />
-              <input
-                ref={searchInputRef}
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Digite para filtrar..."
-                className={`h-10 w-full rounded-xl border border-white/[0.08] bg-white/[0.04] pl-9 text-sm font-semibold text-white/80 outline-none placeholder:text-white/25 focus:border-orange-400/40 focus:ring-2 focus:ring-orange-400/[0.08] ${values.length > 0 ? "pr-16" : "pr-3"}`}
-              />
-              {values.length > 0 && (
-                <button type="button" onClick={() => { onChange([]); searchInputRef.current?.focus(); }} className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-orange-300 hover:text-orange-200">
-                  Limpar
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="max-h-72 overflow-y-auto p-2">
-            {filtered.length === 0 ? (
-              <p className="px-3 py-4 text-center text-sm text-white/40">Nenhum item encontrado.</p>
-            ) : filtered.map((option) => {
-              const active = values.includes(option.value);
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => toggle(option.value)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-left text-sm font-semibold transition ${active ? "border-orange-500/30 bg-orange-500/[0.12] text-orange-100" : "border-transparent text-white/60 hover:border-white/[0.07] hover:bg-white/[0.04] hover:text-white/80"}`}
-                >
-                  <span className="min-w-0 truncate">{option.node ?? option.label}</span>
-                  <span className="flex shrink-0 items-center gap-2">
-                    {typeof option.count === "number" && (
-                      <span className="rounded-full border border-white/[0.08] bg-white/[0.05] px-2 py-0.5 text-[11px] text-white/55">{option.count}</span>
-                    )}
-                    <span className={`flex h-5 w-5 items-center justify-center rounded-md border ${active ? "border-orange-300 bg-orange-400 text-black" : "border-white/15 bg-black/20"}`}>
-                      {active && <CheckCircle2 size={13} />}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function QuestionBankModal(props: {
-  questions: BankQuestion[];
   allQuestions: BankQuestion[];
+  linkedQuestionIds: Set<string>;
   currentQuestions: BankQuestion[];
+  linkedCount: number;
   selectedIds: string[];
+  addingIds: string[];
+  saving: boolean;
+  notice: string | null;
   targetQuestionCount?: number | null;
   onToggle: (id: string) => void;
   onClose: () => void;
   onAdd: () => void;
+  onAddSingle: (question: BankQuestion) => void;
   disciplines: Discipline[];
   subjects: Subject[];
   boards: ExamBoard[];
-  search: string;
-  setSearch: (value: string) => void;
-  disciplineId: string;
-  setDisciplineId: (value: string) => void;
-  subjectIds: string[];
-  setSubjectIds: (value: string[]) => void;
   topics: BankTopic[];
-  topicIds: string[];
-  setTopicIds: (value: string[]) => void;
-  boardIds: string[];
-  setBoardIds: (value: string[]) => void;
-  difficultyLevels: string[];
-  setDifficultyLevels: (value: string[]) => void;
-  yearFilters: string[];
-  setYearFilters: (value: string[]) => void;
-  availableYears: string[];
-  questionType: string;
-  setQuestionType: (value: string) => void;
-  missingTopicsOnly: boolean;
-  setMissingTopicsOnly: (value: boolean) => void;
+  topicsLoadError: boolean;
+  onRetryTopics: () => void;
   jornadas: { id: string; title: string }[];
-  excludeJornadaId: string;
-  setExcludeJornadaId: (value: string) => void;
-  subjectCounts: Map<string, number>;
-  topicCounts: Map<string, number>;
-  boardCounts: Map<string, number>;
+  jornadaQuestionIds: Record<string, string[]>;
+  filters: SimuladoPickerFilters;
+  onFiltersChange: (filters: SimuladoPickerFilters) => void;
   onUseAsTemplate: (question: BankQuestion) => void;
 }) {
+  const { filters } = props;
   const [collapsedIds, setCollapsedIds] = useState<string[]>([]);
   const [filtersCollapsed, setFiltersCollapsed] = useState(false);
-  const selectedQuestions = useMemo(
-    () => props.allQuestions.filter((question) => props.selectedIds.includes(question.id)),
-    [props.allQuestions, props.selectedIds],
-  );
-  const selectedTotalQuestions = useMemo(
-    () => [...props.currentQuestions, ...selectedQuestions],
-    [props.currentQuestions, selectedQuestions],
-  );
-  const selectedTotal = selectedTotalQuestions.length;
-  const target = props.targetQuestionCount || null;
-  const missing = target ? Math.max(target - selectedTotal, 0) : null;
-  const extra = target ? Math.max(selectedTotal - target, 0) : 0;
-  const hasActiveFilters = Boolean(
-    props.search.trim() ||
-    props.disciplineId ||
-    props.subjectIds.length ||
-    props.topicIds.length ||
-    props.boardIds.length ||
-    props.difficultyLevels.length ||
-    props.yearFilters.length ||
-    props.questionType ||
-    props.missingTopicsOnly ||
-    props.excludeJornadaId
-  );
-  const subjectDistribution = useMemo(() => {
-    const counts = new Map<string, number>();
-    selectedTotalQuestions.forEach((question) => {
-      const subjects = getBankQuestionSubjects(question);
-      const displaySubjects = subjects.length ? subjects : ([question.subjects].filter(Boolean) as (Subject & { disciplines?: Discipline | null })[]);
-      // Sem Assunto, a questão é contada no nível da própria Disciplina.
-      const labels = displaySubjects.map((subjectItem) => normalizeSubjectDisplayName(subjectItem?.name)).filter(Boolean);
-      if (labels.length === 0 && question.discipline?.name) labels.push(question.discipline.name);
-      labels.forEach((label) => counts.set(label, (counts.get(label) || 0) + 1));
-    });
+  const [currentPage, setCurrentPage] = useState(1);
+  const listRef = useRef<HTMLDivElement>(null);
 
-    return Array.from(counts.entries())
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [selectedTotalQuestions]);
+  const estudoTopBoardId = useMemo(() => findEstudoTopBoardId(props.boards), [props.boards]);
+  const results = useMemo(() => buildPickerResults({
+    questions: props.allQuestions,
+    linkedQuestionIds: props.linkedQuestionIds,
+    topics: props.topics,
+    filters,
+    jornadaQuestionIds: props.jornadaQuestionIds,
+    isTrueFalse: isTrueFalseBankQuestion,
+  }), [props.allQuestions, props.linkedQuestionIds, props.topics, props.jornadaQuestionIds, filters]);
+  const { counts, filtered } = results;
+  const page = paginatePickerQuestions(filtered, currentPage);
+
+  // Mesma regra do Banco: opção sem questão some, a menos que esteja selecionada.
+  const options = useMemo(() => {
+    const numeric = (a: string, b: string) => Number(b) - Number(a);
+    return {
+      disciplines: props.disciplines.filter((item) => counts.disciplines[item.id] || item.id === filters.disciplineId),
+      subjects: props.subjects.filter((item) =>
+        (!filters.disciplineId || item.discipline_id === filters.disciplineId) && (counts.subjects[item.id] || filters.subjectIds.includes(item.id))),
+      topics: props.topics.filter((item) =>
+        topicInFilterScope(item, filters.disciplineId, filters.subjectIds) && (counts.topics[item.id] || filters.topicIds.includes(item.id))),
+      boards: props.boards.filter((item) => counts.boards[item.id] || filters.boardIds.includes(item.id)),
+      inspirationBoards: props.boards.filter((item) =>
+        item.id !== estudoTopBoardId && (counts.inspirationBoards[item.id] || filters.inspirationBoardIds.includes(item.id))),
+      orgaos: Array.from(new Set([...Object.keys(counts.orgaos), ...filters.orgaos])).sort((a, b) => a.localeCompare(b, "pt-BR")),
+      years: Array.from(new Set([...Object.keys(counts.years), ...filters.yearFilters])).sort(numeric),
+      difficulties: ["1", "2", "3", "4", "5"].filter((level) => counts.difficulties[level] || filters.difficultyLevels.includes(level)),
+    };
+  }, [props.disciplines, props.subjects, props.topics, props.boards, counts, filters, estudoTopBoardId]);
+
+  const selectedQuestions = useMemo(
+    () => props.allQuestions.filter((question) => props.selectedIds.includes(question.id) && !props.linkedQuestionIds.has(question.id)),
+    [props.allQuestions, props.selectedIds, props.linkedQuestionIds],
+  );
+  const target = props.targetQuestionCount || null;
+  const hasActiveFilters = hasActivePickerFilters(filters);
+
+  function patchFilters(patch: Partial<SimuladoPickerFilters>) {
+    setCurrentPage(1);
+    props.onFiltersChange(applyPickerFilterPatch(filters, patch, { topics: props.topics, estudoTopBoardId }));
+  }
+
+  function goToPage(next: number) {
+    setCurrentPage(next);
+    listRef.current?.scrollIntoView({ block: "start" });
+  }
+
+  const subjectDistribution = useMemo(() => {
+    const linked = countQuestionsBySubject(props.currentQuestions);
+    const selected = countQuestionsBySubject(selectedQuestions);
+    return Array.from(new Set([...linked.keys(), ...selected.keys()]))
+      .map((name) => ({ name, count: linked.get(name) || 0, selected: selected.get(name) || 0 }))
+      .sort((a, b) => b.count - a.count || b.selected - a.selected || a.name.localeCompare(b.name));
+  }, [props.currentQuestions, selectedQuestions]);
 
   function toggleExpanded(id: string) {
     setCollapsedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   }
 
   function clearFilters() {
-    props.setSearch("");
-    props.setDisciplineId("");
-    props.setSubjectIds([]);
-    props.setTopicIds([]);
-    props.setBoardIds([]);
-    props.setDifficultyLevels([]);
-    props.setYearFilters([]);
-    props.setQuestionType("");
-    props.setMissingTopicsOnly(false);
-    props.setExcludeJornadaId("");
+    setCurrentPage(1);
+    props.onFiltersChange(EMPTY_PICKER_FILTERS);
   }
 
   return (
@@ -2256,19 +1863,18 @@ function QuestionBankModal(props: {
             <button
               type="button"
               onClick={props.onAdd}
-              disabled={props.selectedIds.length === 0}
+              disabled={selectedQuestions.length === 0 || props.saving || props.addingIds.length > 0}
               className="inline-flex h-11 items-center gap-2 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-400 px-5 text-sm font-black text-black shadow-lg shadow-orange-950/40 transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0"
             >
-              <ListPlus size={16} /> Adicionar {props.selectedIds.length ? props.selectedIds.length : ""}
+              {props.saving ? <Loader2 size={16} className="animate-spin" /> : <ListPlus size={16} />} Adicionar {selectedQuestions.length || ""}
             </button>
           </div>
         </div>
 
         <SelecaoStatusBar
-          selectedTotal={selectedTotal}
+          linkedCount={props.linkedCount}
+          selectedCount={selectedQuestions.length}
           target={target}
-          missing={missing}
-          extra={extra}
           distribution={subjectDistribution}
         />
 
@@ -2279,137 +1885,127 @@ function QuestionBankModal(props: {
           </div>
         ) : (
         <div className="relative z-[200] mb-6 rounded-[1.75rem] border border-white/[0.07] bg-white/[0.03] p-5 shadow-xl shadow-black/20 backdrop-blur-sm md:p-6">
-          <div className="grid gap-4 md:grid-cols-2">
-            <div>
-              <p className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.16em] text-white/40">Buscar questão</p>
-              <div className="group relative">
-                <Search size={15} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/30 transition duration-200 group-focus-within:text-orange-400" />
-                <input
-                  value={props.search}
-                  onChange={(event) => props.setSearch(event.target.value)}
-                  placeholder="Digite o código, nome ou enunciado..."
-                  className="h-12 w-full rounded-2xl border border-white/[0.08] bg-[#0D1926] pl-11 pr-4 text-sm font-semibold text-white/80 outline-none transition placeholder:text-white/25 hover:border-white/[0.15] focus:border-orange-400/40 focus:ring-2 focus:ring-orange-400/[0.08]"
+          <div className="space-y-5">
+            <div className="grid gap-4 md:grid-cols-2">
+              <QuestionSearchField value={filters.search} onChange={(search) => patchFilters({ search })} onClear={() => patchFilters({ search: "" })} />
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <SimpleSelectDropdown
+                label="Disciplina"
+                value={filters.disciplineId}
+                onChange={(disciplineId) => patchFilters({ disciplineId })}
+                options={[
+                  { value: "", label: "Todas" },
+                  ...options.disciplines.map((item) => ({ value: item.id, label: `${item.name} (${counts.disciplines[item.id] || 0})` })),
+                ]}
+              />
+              <SubjectFilterDropdown
+                label="Assuntos"
+                subjects={options.subjects}
+                selectedIds={filters.subjectIds}
+                onChange={(subjectIds) => patchFilters({ subjectIds })}
+                subjectCounts={counts.subjects}
+              />
+              <TopicFilterDropdown
+                topics={options.topics}
+                selectedIds={filters.topicIds}
+                onChange={(topicIds) => patchFilters({ topicIds })}
+                counts={counts.topics}
+                disabled={filters.subjectIds.length === 0 && !filters.disciplineId}
+                loadError={props.topicsLoadError}
+                onRetry={props.onRetryTopics}
+              />
+              <BoardFilterDropdown
+                boards={options.boards}
+                selectedIds={filters.boardIds}
+                onChange={(boardIds) => patchFilters({ boardIds })}
+                counts={counts.boards}
+              />
+            </div>
+
+            <SelectedFilterTags
+              label="Assuntos"
+              emptyLabel="Todos os assuntos"
+              items={props.subjects.filter((item) => filters.subjectIds.includes(item.id))}
+              onRemove={(id) => patchFilters({ subjectIds: filters.subjectIds.filter((item) => item !== id) })}
+            />
+            <SelectedFilterTags
+              label="Tópicos"
+              items={props.topics.filter((item) => filters.topicIds.includes(item.id))}
+              onRemove={(id) => patchFilters({ topicIds: filters.topicIds.filter((item) => item !== id) })}
+            />
+            <SelectedFilterTags
+              label="Bancas"
+              items={props.boards.filter((item) => filters.boardIds.includes(item.id))}
+              onRemove={(id) => patchFilters({ boardIds: filters.boardIds.filter((item) => item !== id) })}
+            />
+
+            {Boolean(estudoTopBoardId) && filters.boardIds.includes(estudoTopBoardId) && (
+              <div className="grid gap-4 md:grid-cols-2">
+                <BoardFilterDropdown
+                  label="Inspiração"
+                  boards={options.inspirationBoards}
+                  selectedIds={filters.inspirationBoardIds}
+                  onChange={(inspirationBoardIds) => patchFilters({ inspirationBoardIds })}
+                  counts={counts.inspirationBoards}
+                  instantApply
                 />
               </div>
-            </div>
-          </div>
+            )}
 
-          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <DarkSingleDropdown
-              label="Disciplina"
-              value={props.disciplineId}
-              onChange={props.setDisciplineId}
-              options={[{ value: "", label: "Todas" }, ...props.disciplines.map((item) => ({ value: item.id, label: item.name }))]}
-            />
-            <DarkMultiDropdown
-              label="Assuntos"
-              values={props.subjectIds}
-              onChange={props.setSubjectIds}
-              placeholder="Todos os assuntos"
-              options={props.subjects.map((item) => ({ value: item.id, label: normalizeSubjectDisplayName(item.name), count: props.subjectCounts.get(item.id) || 0 }))}
-            />
-            <DarkMultiDropdown
-              label="Tópico"
-              values={props.topicIds}
-              onChange={props.setTopicIds}
-              placeholder={props.subjectIds.length === 0 && !props.disciplineId ? "Selecione disciplina ou assunto" : "Todos os tópicos"}
-              disabled={props.subjectIds.length === 0 && !props.disciplineId}
-              options={props.topics.map((item) => ({ value: item.id, label: item.name, count: props.topicCounts.get(item.id) || 0 }))}
-            />
-            <DarkMultiDropdown
-              label="Banca"
-              values={props.boardIds}
-              onChange={props.setBoardIds}
-              placeholder="Todas as bancas"
-              options={props.boards.map((item) => ({ value: item.id, label: item.name, count: props.boardCounts.get(item.id) || 0 }))}
-            />
-          </div>
-
-          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-6">
-            <DarkMultiDropdown
-              label="Dificuldade"
-              values={props.difficultyLevels}
-              onChange={props.setDifficultyLevels}
-              placeholder="Todas"
-              options={[1, 2, 3, 4, 5].map((item) => ({
-                value: String(item),
-                label: `Nível ${item} - ${DIFFICULTY_LEVEL_LABELS[item]}`,
-                node: (
-                  <span className="flex items-center gap-2">
-                    <span className="flex items-center gap-0.5">
-                      {Array.from({ length: item }).map((_, index) => (
-                        <Star key={index} size={13} className="fill-current text-amber-400" />
-                      ))}
-                    </span>
-                    <span>{DIFFICULTY_LEVEL_LABELS[item]}</span>
-                  </span>
-                ),
-              }))}
-            />
-            <DarkMultiDropdown
-              label="Ano"
-              values={props.yearFilters}
-              onChange={props.setYearFilters}
-              placeholder="Todos"
-              options={props.availableYears.map((year) => ({ value: year, label: year }))}
-            />
-            <DarkSingleDropdown
-              label="Tipo de questão"
-              value={props.questionType}
-              onChange={props.setQuestionType}
-              options={[{ value: "", label: "Todos" }, { value: "true_false", label: "Assertiva / Certo e Errado" }, { value: "multiple_choice", label: "Alternativa / Múltipla escolha" }]}
-            />
-            <DarkSingleDropdown
-              label="Excluir questões da Jornada"
-              value={props.excludeJornadaId}
-              onChange={props.setExcludeJornadaId}
-              options={[{ value: "", label: "Nenhuma" }, ...props.jornadas.map((item) => ({ value: item.id, label: item.title }))]}
-            />
-            <div className="flex flex-col">
-              <label className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.16em] text-white/40">Tópicos avaliados</label>
-              <button
-                type="button"
-                onClick={() => props.setMissingTopicsOnly(!props.missingTopicsOnly)}
-                className={props.missingTopicsOnly
-                  ? "flex h-12 w-full items-center justify-between rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 text-left text-sm font-semibold text-amber-200 transition"
-                  : "flex h-12 w-full items-center justify-between rounded-2xl border border-white/[0.08] bg-[#0D1926] px-4 text-left text-sm font-semibold text-white/60 transition hover:border-white/[0.15]"}
-              >
-                <span className="truncate">Sem tópicos avaliados</span>
-                <span className={props.missingTopicsOnly ? "flex h-6 w-6 items-center justify-center rounded-full bg-amber-500 text-white" : "h-6 w-6 rounded-full border border-white/[0.15] bg-white/[0.05]"}>
-                  {props.missingTopicsOnly && <Check size={14} strokeWidth={3} />}
-                </span>
-              </button>
-            </div>
-            <div className="flex items-end">
-              <button
-                type="button"
-                onClick={clearFilters}
-                disabled={!hasActiveFilters}
-                className="h-12 w-full rounded-2xl border border-white/[0.08] bg-[#0D1926] px-4 text-sm font-semibold text-white/80 outline-none transition hover:border-white/[0.15] disabled:cursor-not-allowed disabled:opacity-35"
-              >
-                Limpar filtros
-              </button>
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+              <OrgaoFilterDropdown orgaos={options.orgaos} selectedOrgaos={filters.orgaos} onChange={(orgaos) => patchFilters({ orgaos })} counts={counts.orgaos} />
+              <YearFilterDropdown years={options.years} selectedYears={filters.yearFilters} onChange={(yearFilters) => patchFilters({ yearFilters })} counts={counts.years} />
+              <DifficultyFilterDropdown levels={options.difficulties} selectedLevels={filters.difficultyLevels} onChange={(difficultyLevels) => patchFilters({ difficultyLevels })} counts={counts.difficulties} />
+              <SimpleSelectDropdown
+                label="Tipo de questão"
+                value={filters.questionType}
+                onChange={(questionType) => patchFilters({ questionType })}
+                options={[{ value: "", label: "Todos" }, { value: "true_false", label: "Assertiva / Certo e Errado" }, { value: "multiple_choice", label: "Alternativa / Múltipla escolha" }]}
+              />
+              <SimpleSelectDropdown
+                label="Excluir questões da Jornada"
+                value={filters.excludeJornadaId}
+                onChange={(excludeJornadaId) => patchFilters({ excludeJornadaId })}
+                options={[{ value: "", label: "Nenhuma" }, ...props.jornadas.map((item) => ({ value: item.id, label: item.title }))]}
+              />
+              <MissingTopicsFilter active={filters.missingTopics} onChange={(missingTopics) => patchFilters({ missingTopics })} />
+              <div className="flex items-end xl:col-start-4">
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  disabled={!hasActiveFilters}
+                  className="h-12 w-full rounded-2xl border border-white/[0.08] bg-[#0D1926] px-4 text-sm font-semibold text-white/80 outline-none transition hover:border-white/[0.15] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  Limpar filtros
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-xs font-semibold text-white/45">
-            <span>{props.questions.length} questão(ões) encontrada(s) para os filtros atuais.</span>
-            <span>{props.selectedIds.length} selecionada(s) nesta busca · {props.currentQuestions.length} já vinculada(s)</span>
+            <span>{filtered.length} questão(ões) encontrada(s) para os filtros atuais.</span>
+            <span>{selectedQuestions.length} selecionada(s) · {props.linkedCount} já vinculada(s), fora desta lista</span>
           </div>
         </div>
         )}
 
-        <div className="relative z-0 pr-1">
+        <div ref={listRef} className="relative z-0 scroll-mt-4 pr-1">
           <div className="grid gap-4">
-            {props.questions.length === 0 && (
+            {filtered.length === 0 && (
               <div className="rounded-[2rem] border border-dashed border-white/[0.12] bg-white/[0.035] p-10 text-center shadow-xl shadow-black/25">
                 <FileQuestion className="mx-auto mb-3 text-white/35" size={34} />
-                <p className="font-semibold text-white">Nenhuma questão encontrada</p>
-                <p className="mt-1 text-sm text-white/45">Ajuste os filtros para encontrar outras questões do banco.</p>
+                <p className="font-semibold text-white">{results.availableCount === 0 ? "Nenhuma questão disponível" : "Nenhuma questão encontrada"}</p>
+                <p className="mt-1 text-sm text-white/45">
+                  {results.availableCount === 0
+                    ? "Todas as questões publicadas do Banco já estão neste simulado."
+                    : "Ajuste os filtros para encontrar outras questões do banco."}
+                </p>
               </div>
             )}
 
-            {props.questions.map((question, index) => {
+            {page.items.map((question) => {
               const selected = props.selectedIds.includes(question.id);
               const expanded = !collapsedIds.includes(question.id);
               const alternatives = [...(question.question_alternatives || [])].sort((a, b) => (a.order_number || 0) - (b.order_number || 0));
@@ -2419,17 +2015,15 @@ function QuestionBankModal(props: {
               const simulationLinks = getSimulationLinks(question);
               const accuracyStats = getAccuracyStats(question);
               const isTrueFalse = isTrueFalseBankQuestion(question);
-              const linkedToCurrent = props.currentQuestions.some((item) => item.id === question.id);
+              const adding = props.addingIds.includes(question.id);
               const topicsPending = !hasEvaluatedTopics(question.evaluated_topics);
               const selectedShell = selected
                 ? "border-orange-400/45 bg-orange-500/[0.09] shadow-orange-950/35 ring-1 ring-orange-300/25"
-                : linkedToCurrent
-                  ? "border-emerald-400/30 bg-emerald-500/[0.06] shadow-emerald-950/20 ring-1 ring-emerald-300/10"
-                  : isQuestionImagePending(question)
-                    ? "border-blue-400/45 bg-blue-500/[0.08] shadow-blue-950/25 ring-1 ring-blue-300/20"
-                    : topicsPending
-                      ? "border-amber-400/45 bg-amber-500/[0.08] shadow-amber-950/25 ring-1 ring-amber-300/20"
-                      : "border-white/[0.07] bg-white/[0.03] shadow-black/30 hover:border-white/[0.12] hover:bg-white/[0.045]";
+                : isQuestionImagePending(question)
+                  ? "border-blue-400/45 bg-blue-500/[0.08] shadow-blue-950/25 ring-1 ring-blue-300/20"
+                  : topicsPending
+                    ? "border-amber-400/45 bg-amber-500/[0.08] shadow-amber-950/25 ring-1 ring-amber-300/20"
+                    : "border-white/[0.07] bg-white/[0.03] shadow-black/30 hover:border-white/[0.12] hover:bg-white/[0.045]";
               const questionSubjects = getBankQuestionSubjects(question);
               const disciplineName = question.discipline?.name || questionSubjects[0]?.disciplines?.name || question.subjects?.disciplines?.name || "Sem disciplina";
               const subjectName = questionSubjects.length
@@ -2437,7 +2031,7 @@ function QuestionBankModal(props: {
                 : normalizeSubjectDisplayName(question.subjects?.name);
 
               return (
-                <div key={question.id} className="relative isolate">
+                <div key={question.id} data-picker-question={question.id} className="relative isolate">
                   <div className={`absolute -inset-[3px] -z-10 rounded-[2.15rem] bg-gradient-to-b ${isQuestionImagePending(question) ? "from-blue-400/[0.12]" : topicsPending ? "from-amber-400/[0.14]" : "from-orange-400/[0.08]"} via-white/[0.02] to-transparent blur-[14px]`} />
                   <article className={`overflow-hidden rounded-[1.5rem] border p-0 text-left shadow-xl backdrop-blur-sm transition-all duration-300 hover:-translate-y-0.5 ${selectedShell}`}>
                     <div className="p-3">
@@ -2483,14 +2077,26 @@ function QuestionBankModal(props: {
                         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => { if (!linkedToCurrent) props.onToggle(question.id); }}
-                            disabled={linkedToCurrent}
-                            className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-sm font-bold transition ${linkedToCurrent ? "cursor-not-allowed border-emerald-300/25 bg-emerald-500/[0.08] text-emerald-200" : selected ? "border-orange-300 bg-orange-500 text-black shadow-lg shadow-orange-950/30" : "border-white/[0.08] bg-white/[0.04] text-white/70 hover:border-orange-400/35 hover:bg-orange-500/[0.10] hover:text-orange-200"}`}
+                            onClick={() => props.onToggle(question.id)}
+                            disabled={adding || props.saving}
+                            className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${selected ? "border-orange-300 bg-orange-500 text-black shadow-lg shadow-orange-950/30" : "border-white/[0.08] bg-white/[0.04] text-white/70 hover:border-orange-400/35 hover:bg-orange-500/[0.10] hover:text-orange-200"}`}
                           >
-                            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${linkedToCurrent ? "border-emerald-300/25 bg-emerald-500/20 text-emerald-200" : selected ? "border-black/10 bg-black text-orange-300" : "border-white/15 bg-black/20"}`}>
-                              {(selected || linkedToCurrent) && <CheckCircle2 size={14} />}
+                            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${selected ? "border-black/10 bg-black text-orange-300" : "border-white/15 bg-black/20"}`}>
+                              {selected && <CheckCircle2 size={14} />}
                             </span>
-                            {linkedToCurrent ? "Já vinculada" : selected ? "Selecionada" : "Selecionar"}
+                            {selected ? "Selecionada" : "Selecionar"}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => props.onAddSingle(question)}
+                            disabled={adding || props.saving}
+                            aria-busy={adding}
+                            title="Vincular esta questão agora, sem sair da seleção"
+                            className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-orange-500 to-amber-400 px-4 py-2 text-sm font-black text-black shadow-lg shadow-orange-950/30 transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
+                          >
+                            {adding ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} strokeWidth={3} />}
+                            {adding ? "Adicionando..." : "Adicionar ao Simulado"}
                           </button>
 
                           <button
@@ -2584,37 +2190,74 @@ function QuestionBankModal(props: {
               );
             })}
           </div>
+
+          {filtered.length > PICKER_QUESTIONS_PER_PAGE && (
+            <div className="mt-5 flex flex-col gap-3 rounded-3xl border border-white/[0.07] bg-white/[0.03] p-4 text-sm shadow-xl shadow-black/20 sm:flex-row sm:items-center sm:justify-between">
+              <div className="font-semibold text-white/40">
+                Mostrando {page.start + 1} a {page.start + page.items.length} de {filtered.length} questão(ões)
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={page.page <= 1}
+                  onClick={() => goToPage(page.page - 1)}
+                  className="rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-2 font-bold text-white/55 transition hover:bg-white/[0.08] hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  Anterior
+                </button>
+                <span className="rounded-xl bg-white/[0.12] px-4 py-2 font-bold text-white">{page.page} / {page.totalPages}</span>
+                <button
+                  type="button"
+                  disabled={page.page >= page.totalPages}
+                  onClick={() => goToPage(page.page + 1)}
+                  className="rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-2 font-bold text-white/55 transition hover:bg-white/[0.08] hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-30"
+                >
+                  Próxima
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+      </div>
+
+      <div role="status" aria-live="polite" className="pointer-events-none fixed bottom-6 left-1/2 z-[300] w-max max-w-[calc(100vw-32px)] -translate-x-1/2">
+        {props.notice && (
+          <div className="flex items-center gap-2 rounded-xl border border-orange-400/40 bg-slate-950/95 px-4 py-2.5 text-sm font-bold text-orange-100 shadow-2xl">
+            <Check size={15} /> {props.notice}
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
 function SelecaoStatusBar({
-  selectedTotal,
+  linkedCount,
+  selectedCount,
   target,
-  missing,
-  extra,
   distribution,
 }: {
-  selectedTotal: number;
+  linkedCount: number;
+  selectedCount: number;
   target: number | null;
-  missing: number | null;
-  extra: number;
-  distribution: { name: string; count: number }[];
+  distribution: { name: string; count: number; selected: number }[];
 }) {
   const [open, setOpen] = useState(false);
-  const isExact = target !== null && selectedTotal === target;
-  const isOver = target !== null && extra > 0;
-  const pct = target ? Math.min((selectedTotal / target) * 100, 100) : 0;
+  // O progresso conta só o que já está vinculado; o que está apenas marcado
+  // aparece à parte, como projeção.
+  const projected = linkedCount + selectedCount;
+  const isExact = target !== null && linkedCount === target;
+  const isOver = target !== null && linkedCount > target;
+  const pct = target ? Math.min((linkedCount / target) * 100, 100) : 0;
+  const projectedPct = target ? Math.min((projected / target) * 100, 100) : 0;
 
   const statusLabel = target === null
     ? "Sem meta definida"
     : isExact
       ? "Meta completa"
       : isOver
-        ? `${extra} acima da meta`
-        : `Faltam ${missing}`;
+        ? `${linkedCount - target} acima da meta`
+        : `Faltam ${target - linkedCount}`;
 
   const progressClass = isExact
     ? "from-emerald-500 via-green-400 to-lime-300"
@@ -2636,11 +2279,16 @@ function SelecaoStatusBar({
               <CheckCircle2 size={14} /> Seleção
             </span>
             <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-bold text-slate-200">
-              {selectedTotal} selecionada(s)
+              {linkedCount} vinculada(s)
             </span>
+            {selectedCount > 0 && (
+              <span className="rounded-full border border-orange-300/40 bg-orange-400/15 px-3 py-1 text-xs font-bold text-orange-100">
+                {selectedCount} selecionada(s), ainda não adicionada(s)
+              </span>
+            )}
             {target !== null && (
               <span className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-bold text-slate-200">
-                Meta {target}
+                Meta {target} · {Math.round((linkedCount / target) * 100)}%
               </span>
             )}
             <span className={`rounded-full border px-3 py-1 text-xs font-black ${isOver ? "border-red-300/40 bg-red-400/15 text-red-200" : isExact ? "border-emerald-300/40 bg-emerald-400/15 text-emerald-200" : "border-amber-300/40 bg-amber-400/15 text-amber-200"}`}>
@@ -2648,9 +2296,12 @@ function SelecaoStatusBar({
             </span>
           </div>
           {target !== null && (
-            <div className="mt-3 h-2.5 overflow-hidden rounded-full border border-white/10 bg-white/10 shadow-inner">
+            <div className="relative mt-3 h-2.5 overflow-hidden rounded-full border border-white/10 bg-white/10 shadow-inner">
+              {selectedCount > 0 && (
+                <div className="absolute inset-y-0 left-0 rounded-full bg-orange-300/25 transition-all duration-500" style={{ width: `${projectedPct}%` }} />
+              )}
               <div
-                className={`h-full rounded-full bg-gradient-to-r ${progressClass} shadow-[0_0_18px_rgba(251,191,36,0.45)] transition-all duration-500`}
+                className={`relative h-full rounded-full bg-gradient-to-r ${progressClass} shadow-[0_0_18px_rgba(251,191,36,0.45)] transition-all duration-500`}
                 style={{ width: `${pct}%` }}
               />
             </div>
@@ -2662,7 +2313,7 @@ function SelecaoStatusBar({
             <div className="hidden max-w-[420px] flex-wrap justify-end gap-1.5 lg:flex">
               {distribution.slice(0, 3).map((item) => (
                 <span key={item.name} className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-slate-200">
-                  {item.name} ({item.count})
+                  {item.name} ({item.count}{item.selected > 0 ? ` + ${item.selected}` : ""})
                 </span>
               ))}
             </div>
@@ -2679,527 +2330,23 @@ function SelecaoStatusBar({
           {distribution.length ? (
             <div className="space-y-2">
               {distribution.map((item) => {
-                const itemPct = selectedTotal > 0 ? (item.count / selectedTotal) * 100 : 0;
+                const itemPct = linkedCount > 0 ? Math.min((item.count / linkedCount) * 100, 100) : 0;
                 return (
-                  <div key={item.name} className="grid grid-cols-[140px_1fr_32px] items-center gap-3 text-xs">
+                  <div key={item.name} className="grid grid-cols-[140px_1fr_56px] items-center gap-3 text-xs">
                     <span className="truncate font-bold text-slate-200">{item.name}</span>
                     <div className="h-2 overflow-hidden rounded-full bg-white/10">
                       <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-300" style={{ width: `${itemPct}%` }} />
                     </div>
-                    <span className="text-right font-black text-orange-200">{item.count}</span>
+                    <span className="text-right font-black text-orange-200">{item.count}{item.selected > 0 && <span className="text-white/45"> + {item.selected}</span>}</span>
                   </div>
                 );
               })}
             </div>
           ) : (
-            <p className="text-sm font-semibold text-slate-400">Nenhuma questão selecionada ainda.</p>
+            <p className="text-sm font-semibold text-slate-400">Nenhuma questão vinculada ou selecionada ainda.</p>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function MetaLine({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-      <span className="text-[10px] font-black uppercase tracking-[0.16em] text-orange-500">{label}</span>
-      <span className="text-right text-xs font-bold text-slate-800">{value}</span>
-    </div>
-  );
-}
-
-function MetaSimulationLine({ titles }: { titles: string[] }) {
-  const [open, setOpen] = useState(false);
-  const uniqueTitles = Array.from(new Set(titles));
-  const used = uniqueTitles.length > 0;
-
-  return (
-    <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-      <button
-        type="button"
-        disabled={!used}
-        onClick={() => used && setOpen((current) => !current)}
-        className="flex w-full items-center justify-between gap-3 text-left"
-      >
-        <span className="text-[10px] font-black uppercase tracking-[0.16em] text-orange-500">Simulados</span>
-        <span className="inline-flex items-center gap-1 text-right text-xs font-bold text-slate-800">
-          {used ? `${uniqueTitles.length} uso(s)` : "Ainda não utilizada"}
-          {used && <ChevronDown size={13} className={`text-orange-500 transition ${open ? "rotate-180" : ""}`} />}
-        </span>
-      </button>
-      {open && used && (
-        <div className="mt-2 space-y-1 border-t border-white pt-2">
-          {uniqueTitles.map((title) => (
-            <div key={title} className="rounded-lg bg-white px-2 py-1.5 text-[11px] font-semibold leading-4 text-slate-700 shadow-sm">
-              {title}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-type ManualQuestionDraft = {
-  localId: string;
-  disciplineId: string;
-  subjectId: string;
-  boardId: string;
-  statement: string;
-  explanation: string;
-  year: string;
-  difficulty: string;
-  evaluatedTopics: string[];
-  alternatives: ManualAlternative[];
-  persisted?: { id: string; code: string };
-};
-
-function createManualDraft(disciplines: Discipline[], boards: ExamBoard[]): ManualQuestionDraft {
-  return {
-    localId: crypto.randomUUID(),
-    disciplineId: disciplines[0]?.id || "",
-    subjectId: "",
-    boardId: boards[0]?.id || "",
-    statement: "",
-    explanation: "",
-    year: String(new Date().getFullYear()),
-    difficulty: "3",
-    evaluatedTopics: [],
-    alternatives: defaultAlternatives.map((alternative) => ({ ...alternative })),
-  };
-}
-
-function ManualQuestionsModal({ simuladoId, disciplines, subjects, boards, modelQuestions, initialTemplateQuestion, onClose, onCreated }: {
-  simuladoId: string;
-  disciplines: Discipline[];
-  subjects: Subject[];
-  boards: ExamBoard[];
-  modelQuestions: TemplateQuestion[];
-  initialTemplateQuestion?: TemplateQuestion | null;
-  onClose: () => void;
-  onCreated: (questions: BankQuestion[]) => void;
-}) {
-  const [drafts, setDrafts] = useState<ManualQuestionDraft[]>(() => [createManualDraft(disciplines, boards)]);
-  const [activeDraftId, setActiveDraftId] = useState("");
-  const [showTemplatePicker, setShowTemplatePicker] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  function updateDraft(localId: string, patch: Partial<ManualQuestionDraft>) {
-    setDrafts((current) => current.map((draft) => draft.localId === localId ? { ...draft, ...patch } : draft));
-  }
-
-  function applyTemplate(question: TemplateQuestion) {
-    const targetId = activeDraftId || drafts[0]?.localId;
-    const alternatives = getTemplateAlternatives(question).map((alternative) => ({ label: alternative.label, text: alternative.text, is_correct: alternative.is_correct }));
-    updateDraft(targetId, {
-      disciplineId: getTemplateDisciplineId(question) || disciplines[0]?.id || "",
-      subjectId: getTemplateSubjectIds(question)[0] || "",
-      boardId: question.exam_boards?.id || question.exam_board_id || boards[0]?.id || "",
-      statement: question.statement || "",
-      explanation: question.explanation_text || "",
-      year: question.year ? String(question.year) : String(new Date().getFullYear()),
-      difficulty: String(question.difficulty_level || 3),
-      evaluatedTopics: normalizeEvaluatedTopics((question as TemplateQuestion & { evaluated_topics?: string[] | null }).evaluated_topics),
-      alternatives: alternatives.length ? alternatives : defaultAlternatives.map((alternative) => ({ ...alternative })),
-    });
-    setShowTemplatePicker(false);
-  }
-
-  useEffect(() => {
-    if (!initialTemplateQuestion || !drafts[0]) return;
-    const timeout = window.setTimeout(() => {
-      setActiveDraftId(drafts[0].localId);
-      applyTemplate(initialTemplateQuestion);
-    }, 0);
-    return () => window.clearTimeout(timeout);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTemplateQuestion?.id]);
-
-  function removeDraft(draft: ManualQuestionDraft) {
-    if (drafts.length === 1 || draft.persisted) return;
-    const hasContent = Boolean(draft.statement.trim() || draft.explanation.trim() || draft.evaluatedTopics.length || draft.alternatives.some((alternative) => alternative.text.trim()));
-    if (hasContent && !window.confirm("Descartar o conteúdo desta questão ainda não salva?")) return;
-    setDrafts((current) => current.filter((item) => item.localId !== draft.localId));
-  }
-
-  function validateDraft(draft: ManualQuestionDraft, index: number) {
-    const prefix = `Questão ${index + 1}:`;
-    if (!draft.disciplineId || !draft.boardId) return `${prefix} selecione disciplina e banca.`;
-    if (!draft.statement.trim()) return `${prefix} informe o enunciado.`;
-    if (!/^\d{4}$/.test(draft.year)) return `${prefix} informe um ano válido.`;
-    if (normalizeEvaluatedTopics(draft.evaluatedTopics).length === 0) return `${prefix} informe pelo menos um tópico avaliado.`;
-    if (draft.alternatives.length < 4 || draft.alternatives.some((alternative) => !alternative.text.trim())) return `${prefix} preencha pelo menos quatro alternativas.`;
-    if (draft.alternatives.filter((alternative) => alternative.is_correct).length !== 1) return `${prefix} marque exatamente uma alternativa correta.`;
-    return null;
-  }
-
-  async function createAll() {
-    setError("");
-    const validationError = drafts.map(validateDraft).find(Boolean);
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-
-    setSaving(true);
-    const persistedDrafts = [...drafts];
-    try {
-      for (let index = 0; index < persistedDrafts.length; index++) {
-        const draft = persistedDrafts[index];
-        if (draft.persisted) continue;
-        const response = await adminFetch("/api/admin/questions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            question_type: "multiple_choice",
-            discipline_id: draft.disciplineId,
-            subject_id: draft.subjectId || null,
-            subject_ids: draft.subjectId ? [draft.subjectId] : [],
-            exam_board_id: draft.boardId,
-            statement: draft.statement,
-            explanation_text: draft.explanation,
-            year: Number(draft.year),
-            difficulty_level: Number(draft.difficulty),
-            status: "published",
-            evaluated_topics: normalizeEvaluatedTopics(draft.evaluatedTopics),
-            alternatives: draft.alternatives,
-            source_origin: "simulado_admin",
-            is_in_question_bank: true,
-          }),
-        });
-        const result = await response.json();
-        if (!response.ok || !result.ok) throw new Error(`Questão ${index + 1}: ${result.message || "erro ao salvar."}`);
-        persistedDrafts[index] = { ...draft, persisted: { id: result.questionId, code: result.questionCode } };
-        setDrafts([...persistedDrafts]);
-      }
-
-      const questionIds = persistedDrafts.map((draft) => draft.persisted?.id).filter((id): id is string => Boolean(id));
-      const addResponse = await adminFetch(`/api/admin/simulados/${simuladoId}/questions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question_ids: questionIds }),
-      });
-      const addResult = await addResponse.json();
-      if (!addResponse.ok || !addResult.ok) throw new Error(addResult.message || "As questões foram salvas, mas não foi possível vinculá-las ao simulado.");
-
-      onCreated(persistedDrafts.map((draft) => ({
-        id: draft.persisted!.id,
-        code: draft.persisted!.code,
-        statement: draft.statement,
-        explanation_text: draft.explanation,
-        status: "published",
-        evaluated_topics: normalizeEvaluatedTopics(draft.evaluatedTopics),
-        difficulty_level: Number(draft.difficulty),
-        year: Number(draft.year),
-        exam_boards: boards.find((board) => board.id === draft.boardId) || null,
-        discipline_id: draft.disciplineId,
-        discipline: disciplines.find((discipline) => discipline.id === draft.disciplineId) || null,
-        subjects: draft.subjectId
-          ? { ...(subjects.find((subject) => subject.id === draft.subjectId) as Subject), disciplines: disciplines.find((discipline) => discipline.id === draft.disciplineId) || null }
-          : null,
-        question_alternatives: draft.alternatives.map((alternative, index) => ({ id: `${draft.persisted!.id}-${alternative.label}`, order_number: index + 1, ...alternative })),
-      })));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Não foi possível adicionar as questões.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="et-admin-clean-content fixed inset-0 z-[9999] overflow-y-auto overscroll-contain bg-[#eef0f4] px-4 py-6" onClick={onClose}>
-      <QuestionTemplatePicker open={showTemplatePicker} questions={modelQuestions} disciplines={disciplines} subjects={subjects} boards={boards} onClose={() => setShowTemplatePicker(false)} onSelect={applyTemplate} />
-      <div className="mx-auto w-full max-w-6xl" onClick={(event) => event.stopPropagation()}>
-        <div className="et-clean-card rounded-[2rem] border border-slate-200 bg-white p-6 shadow-xl">
-          <ModalHeader title="Criar questões manualmente" subtitle="Monte uma ou várias questões. Todas serão salvas no Banco e vinculadas ao simulado." onClose={onClose} icon={<Pencil size={22} />} />
-          {error && <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">{error}</div>}
-          <div className="space-y-6">
-            {drafts.map((draft, draftIndex) => {
-              const availableSubjects = subjects.filter((subject) => subject.discipline_id === draft.disciplineId);
-              return (
-                <section key={draft.localId} className="et-clean-question et-clean-question-body rounded-[1.75rem] border border-slate-200 bg-slate-50/70 p-5 shadow-sm">
-                  <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                    <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-orange-600">Questão {draftIndex + 1}</p>{draft.persisted && <p className="mt-1 text-xs font-semibold text-emerald-600">Salva no Banco · {draft.persisted.code}</p>}</div>
-                    <div className="flex flex-wrap gap-2"><PremiumButton variant="secondary" icon={<CopyCheck size={16} />} onClick={() => { setActiveDraftId(draft.localId); setShowTemplatePicker(true); }} disabled={saving || Boolean(draft.persisted)}>Usar modelo</PremiumButton>{drafts.length > 1 && !draft.persisted && <PremiumButton variant="danger" icon={<Trash2 size={16} />} onClick={() => removeDraft(draft)} disabled={saving}>Remover questão</PremiumButton>}</div>
-                  </div>
-                  <SearchableSelect label="Disciplina" value={draft.disciplineId} onChange={(value) => { if (value !== draft.disciplineId) updateDraft(draft.localId, { disciplineId: value, subjectId: "", evaluatedTopics: [] }); }} disabled={saving || Boolean(draft.persisted)} options={disciplines.map((item) => ({ value: item.id, label: item.name }))} />
-<div className="et-clean-metadata et-clean-metadata-fields grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-<div className={saving || draft.persisted ? "pointer-events-none opacity-60" : ""}><SearchableSelect label="Banca" value={draft.boardId} onChange={(value) => updateDraft(draft.localId, { boardId: value })} options={boards.map((item) => ({ value: item.id, label: item.name }))} placeholder="Selecione" /></div>
-<div className="et-clean-meta-year"><PremiumInput label="Ano" value={draft.year} onChange={(event: any) => updateDraft(draft.localId, { year: event.target.value.replace(/\D/g, "").slice(0, 4) })} disabled={saving || Boolean(draft.persisted)} /></div>
-<div className={saving || draft.persisted ? "pointer-events-none opacity-60" : ""}><SearchableSelect label="Assunto (opcional)" value={draft.subjectId} onChange={(value) => { if (value !== draft.subjectId) updateDraft(draft.localId, { subjectId: value, evaluatedTopics: [] }); }} options={[{ value: "", label: "Nenhum" }, ...availableSubjects.map((item) => ({ value: item.id, label: item.name }))]} placeholder="Nenhum" /></div>
-<PremiumSimpleSelect className="et-clean-meta-compact" label="Dificuldade" value={draft.difficulty} onChange={(value) => updateDraft(draft.localId, { difficulty: value })} disabled={saving || Boolean(draft.persisted)} options={[1, 2, 3, 4, 5].map((item) => [String(item), String(item)] as [string, string])} />
-</div>
-                  <div className="mt-4 space-y-4">
-
-                    <RichTextEditor label="Enunciado" value={draft.statement} onChange={(statement) => updateDraft(draft.localId, { statement })} placeholder="Digite o enunciado da questão." minRows={7} disabled={saving || Boolean(draft.persisted)} />
-                    {draft.alternatives.map((alternative, alternativeIndex) => <div key={`${draft.localId}-${alternative.label}`} className={`et-clean-alternative flex items-start gap-3 rounded-2xl border p-3 ${alternative.is_correct ? "et-clean-alternative-correct border-emerald-200 bg-emerald-50" : "border-slate-200 bg-white"}`}>{alternative.is_correct ? <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-emerald-500 bg-emerald-500 text-lg text-white"><span className="font-normal leading-none [font-family:'Segoe_UI_Emoji','Apple_Color_Emoji','Noto_Color_Emoji',sans-serif]">{OWL_MARK}</span></span> : <button type="button" onClick={() => updateDraft(draft.localId, { alternatives: draft.alternatives.map((item, index) => ({ ...item, is_correct: index === alternativeIndex })) })} disabled={saving || Boolean(draft.persisted)} title="Marcar como correta" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-300 bg-white text-xs font-black text-slate-600 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700">{alternative.label}</button>}<div className="min-w-0 flex-1"><RichTextEditor value={alternative.text} onChange={(text) => updateDraft(draft.localId, { alternatives: draft.alternatives.map((item, index) => index === alternativeIndex ? { ...item, text } : item) })} placeholder={`Alternativa ${alternative.label}`} compact disabled={saving || Boolean(draft.persisted)} /></div>{draft.alternatives.length > 4 && <PremiumButton variant="danger" icon={<Trash2 size={14} />} onClick={() => updateDraft(draft.localId, { alternatives: draft.alternatives.filter((_, index) => index !== alternativeIndex).map((item, index) => ({ ...item, label: String.fromCharCode(65 + index) })) })} disabled={saving || Boolean(draft.persisted)}>Remover alternativa</PremiumButton>}</div>)}
-                    {draft.alternatives.length < 5 && <PremiumButton variant="secondary" icon={<Plus size={16} />} onClick={() => updateDraft(draft.localId, { alternatives: [...draft.alternatives, { label: String.fromCharCode(65 + draft.alternatives.length), text: "", is_correct: false }] })} disabled={saving || Boolean(draft.persisted)}>Adicionar alternativa</PremiumButton>}
-                    <div className="et-clean-topics-panel rounded-2xl border border-blue-200 bg-blue-50/70 p-4"><p className="et-clean-topics-label mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-blue-700">Tópicos avaliados</p><EvaluatedTopicsInput value={draft.evaluatedTopics} onChange={(evaluatedTopics) => updateDraft(draft.localId, { evaluatedTopics })} subjectId={draft.subjectId || null} disciplineId={draft.disciplineId || null} required variant="light" disabled={saving || Boolean(draft.persisted)} /></div>
-                    <RichTextEditor label="Comentário do professor" value={draft.explanation} onChange={(explanation) => updateDraft(draft.localId, { explanation })} placeholder="Explique a resposta correta." minRows={4} disabled={saving || Boolean(draft.persisted)} />
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-          <div className="mt-6 flex flex-col justify-between gap-3 border-t border-slate-200 pt-5 sm:flex-row"><PremiumButton variant="secondary" icon={<Plus size={17} />} onClick={() => setDrafts((current) => [...current, createManualDraft(disciplines, boards)])} disabled={saving}>Criar mais uma questão</PremiumButton><div className="flex flex-wrap justify-end gap-3"><PremiumButton variant="secondary" onClick={onClose} disabled={saving}>Cancelar</PremiumButton><PremiumButton icon={<CheckCircle2 size={18} />} onClick={createAll} disabled={saving}>{saving ? "Adicionando..." : "Adicionar questões ao simulado"}</PremiumButton></div></div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ManualQuestionModal({ simuladoId, disciplines, subjects, boards, modelQuestions, initialTemplateQuestion, onClose, onCreated }: {
-  simuladoId: string;
-  disciplines: Discipline[];
-  subjects: Subject[];
-  boards: ExamBoard[];
-  modelQuestions: TemplateQuestion[];
-  initialTemplateQuestion?: TemplateQuestion | null;
-  onClose: () => void;
-  onCreated: (question: BankQuestion) => void;
-}) {
-  const [disciplineId, setDisciplineId] = useState(disciplines[0]?.id || "");
-  const [subjectId, setSubjectId] = useState("");
-  const [boardId, setBoardId] = useState(boards[0]?.id || "");
-  const [statement, setStatement] = useState("");
-  const [explanation, setExplanation] = useState("");
-  const [year, setYear] = useState("2025");
-  const [difficulty, setDifficulty] = useState("3");
-  const [evaluatedTopics, setEvaluatedTopics] = useState<string[]>([]);
-  const [alternatives, setAlternatives] = useState(defaultAlternatives);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [showTemplatePicker, setShowTemplatePicker] = useState(false);
-  const [actionModal, setActionModal] = useState<QuestionActionModalState>(null);
-  const [templateLoaded, setTemplateLoaded] = useState(false);
-  const [templateAdjusted, setTemplateAdjusted] = useState(false);
-  const availableSubjects = subjects.filter((subject) => subject.discipline_id === disciplineId);
-  const estudoTopBoard = boards.find((board) => {
-    const normalized = normalizeBoardComparableName(board.name);
-    return normalized === "estudo top" || normalized === "estudotop" || normalized.includes("estudo top");
-  }) || null;
-
-  function markTemplateEdited() {
-    if (!templateLoaded || templateAdjusted) return;
-    if (!estudoTopBoard) {
-      setTemplateAdjusted(true);
-      setActionModal({
-        open: true,
-        tone: "warning",
-        title: "Banca Estudo TOP não encontrada",
-        message: "O modelo foi carregado, mas a banca Estudo TOP não está cadastrada. Ajuste a banca manualmente antes de salvar.",
-        onClose: () => setActionModal(null),
-      });
-      return;
-    }
-
-    setBoardId(estudoTopBoard.id);
-    setYear(String(new Date().getFullYear()));
-    setTemplateAdjusted(true);
-    setActionModal({
-      open: true,
-      tone: "success",
-      title: "Modelo ajustado",
-      message: "Banca alterada para Estudo TOP e ano atualizado automaticamente.",
-      onClose: () => setActionModal(null),
-    });
-  }
-
-  function loadTemplate(question: TemplateQuestion) {
-    const templateAlternatives = getTemplateAlternatives(question);
-    setDisciplineId(getTemplateDisciplineId(question) || disciplines[0]?.id || "");
-    setSubjectId(getTemplateSubjectIds(question)[0] || "");
-    setBoardId(question.exam_boards?.id || question.exam_board_id || boards[0]?.id || "");
-    setStatement(question.statement || "");
-    setExplanation(question.explanation_text || "");
-    setEvaluatedTopics(normalizeEvaluatedTopics((question as TemplateQuestion & { evaluated_topics?: string[] | null }).evaluated_topics));
-    setYear(question.year ? String(question.year) : String(new Date().getFullYear()));
-    setDifficulty(String(question.difficulty_level || 3));
-    setAlternatives(templateAlternatives.length ? templateAlternatives.map((item) => ({
-      label: item.label,
-      text: item.text,
-      is_correct: item.is_correct,
-    })) : defaultAlternatives);
-    setTemplateLoaded(true);
-    setTemplateAdjusted(false);
-    setShowTemplatePicker(false);
-  }
-
-  useEffect(() => {
-    if (!initialTemplateQuestion) return;
-    loadTemplate(initialTemplateQuestion);
-    setTimeout(() => markTemplateEdited(), 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialTemplateQuestion?.id]);
-
-  async function create() {
-    setError("");
-    if (!subjectId || !boardId || !statement.trim()) {
-      setError("Preencha disciplina, assunto, banca e enunciado.");
-      return;
-    }
-    if (alternatives.some((alt) => !alt.text.trim()) || alternatives.filter((alt) => alt.is_correct).length !== 1) {
-      setError("Preencha as alternativas e marque exatamente uma correta.");
-      return;
-    }
-    const normalizedEvaluatedTopics = normalizeEvaluatedTopics(evaluatedTopics);
-    if (normalizedEvaluatedTopics.length === 0) {
-      setError("Informe pelo menos um topico avaliado.");
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const response = await adminFetch("/api/admin/questions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question_type: "multiple_choice",
-          subject_id: subjectId,
-          subject_ids: [subjectId],
-          exam_board_id: boardId,
-          statement,
-          explanation_text: explanation,
-          year: Number(year),
-          difficulty_level: Number(difficulty),
-          status: "published",
-          evaluated_topics: normalizedEvaluatedTopics,
-          alternatives,
-          source_origin: "simulado_admin",
-          is_in_question_bank: true,
-        }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.ok) throw new Error(result.message || "Erro ao criar questão.");
-
-      const addResponse = await adminFetch(`/api/admin/simulados/${simuladoId}/questions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question_ids: [result.questionId] }),
-      });
-      const addResult = await addResponse.json();
-      if (!addResponse.ok || !addResult.ok) throw new Error(addResult.message || "Questão criada, mas não vinculada.");
-
-      onCreated({
-        id: result.questionId,
-        code: result.questionCode,
-        statement,
-        explanation_text: explanation,
-        status: "published",
-        evaluated_topics: normalizedEvaluatedTopics,
-        difficulty_level: Number(difficulty),
-        year: Number(year),
-        exam_boards: boards.find((board) => board.id === boardId) || null,
-        subjects: {
-          ...(availableSubjects.find((subject) => subject.id === subjectId) as Subject),
-          disciplines: disciplines.find((discipline) => discipline.id === disciplineId) || null,
-        },
-        question_alternatives: alternatives.map((alt, index) => ({ id: `${result.questionId}-${alt.label}`, order_number: index + 1, ...alt })),
-      });
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Erro ao criar questão.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="animate-backdrop-in fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 px-4 backdrop-blur-sm" onClick={onClose}>
-      <QuestionActionModal modal={actionModal} />
-      <QuestionTemplatePicker
-        open={showTemplatePicker}
-        questions={modelQuestions}
-        disciplines={disciplines}
-        subjects={subjects}
-        boards={boards}
-        onClose={() => setShowTemplatePicker(false)}
-        onSelect={loadTemplate}
-      />
-      <div className="animate-modal-in max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-        <ModalHeader title="Criar questão manualmente" subtitle="A questão será salva no banco e vinculada ao simulado." onClose={onClose} icon={<Pencil size={22} />} />
-        <div className="mb-4 flex flex-wrap gap-3">
-          <PremiumButton variant="secondary" icon={<CopyCheck size={18} />} onClick={() => setShowTemplatePicker(true)}>
-            Usar como modelo
-          </PremiumButton>
-          {templateLoaded && <span className="rounded-full border border-orange-200 bg-orange-50 px-4 py-2 text-sm font-bold text-orange-700">Criada a partir de modelo</span>}
-          {templateAdjusted && <span className="rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-700">Banca alterada para Estudo TOP e ano atualizado automaticamente.</span>}
-        </div>
-        {error && <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-700">{error}</div>}
-        <div className="grid gap-4 md:grid-cols-4">
-          <SearchableSelect
-            label="Disciplina"
-            value={disciplineId}
-            onChange={(value) => { markTemplateEdited(); setDisciplineId(value); setSubjectId(""); }}
-            options={disciplines.map((item) => ({ value: item.id, label: item.name }))}
-          />
-          <SearchableSelect
-            label="Assunto"
-            value={subjectId}
-            onChange={(v) => { markTemplateEdited(); setSubjectId(v); }}
-            options={[{ value: "", label: "Selecione" }, ...availableSubjects.map((item) => ({ value: item.id, label: item.name }))]}
-            placeholder="Selecione"
-          />
-          <SearchableSelect
-            label="Banca"
-            value={boardId}
-            onChange={(v) => { markTemplateEdited(); setBoardId(v); }}
-            options={boards.map((item) => ({ value: item.id, label: item.name }))}
-            placeholder="Selecione"
-          />
-          <PremiumSimpleSelect
-            label="Dificuldade"
-            value={difficulty}
-            onChange={(value) => { markTemplateEdited(); setDifficulty(value); }}
-            options={[1, 2, 3, 4, 5].map((item) => [String(item), `${"★".repeat(item)}${"☆".repeat(5 - item)}`] as [string, string])}
-          />
-        </div>
-        <div className="mt-4 grid gap-4">
-          <PremiumInput label="Ano" value={year} onChange={(event: any) => { markTemplateEdited(); setYear(event.target.value.replace(/\D/g, "").slice(0, 4)); }} />
-          <PremiumInput label="Enunciado" textarea className="min-h-56" value={statement} onChange={(event: any) => { markTemplateEdited(); setStatement(event.target.value); }} />
-          {alternatives.map((alt, index) => (
-            <div key={alt.label} className={`grid gap-2 rounded-2xl border p-3 md:grid-cols-[80px_1fr_150px] ${alt.is_correct ? "border-emerald-200 bg-emerald-50" : "border-slate-200 bg-slate-50"}`}>
-              <div className={`flex items-center justify-center rounded-xl text-lg font-bold ${alt.is_correct ? "bg-emerald-500 text-white" : "bg-white text-slate-800"}`}>{alt.is_correct ? OWL_MARK : alt.label}</div>
-              <PremiumInput value={alt.text} onChange={(event: any) => { markTemplateEdited(); setAlternatives((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, text: event.target.value } : item)); }} placeholder={`Alternativa ${alt.label}`} />
-              <PremiumButton variant={alt.is_correct ? "primary" : "secondary"} onClick={() => { markTemplateEdited(); setAlternatives((current) => current.map((item, itemIndex) => ({ ...item, is_correct: itemIndex === index }))); }}>{alt.is_correct ? "Gabarito" : "Marcar"}</PremiumButton>
-            </div>
-          ))}
-          <div className="rounded-2xl border border-blue-300 bg-blue-50/70 p-4 shadow-[0_0_0_3px_rgba(59,130,246,0.08)]">
-            <p className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-blue-700">Tópicos avaliados</p>
-            <EvaluatedTopicsInput
-              value={evaluatedTopics}
-              onChange={(topics) => { markTemplateEdited(); setEvaluatedTopics(topics); }}
-              subjectId={subjectId || null}
-              required
-              variant="light"
-              placeholder="Ex.: Memória RAM, Placa-mãe"
-            />
-          </div>
-          <PremiumInput label="Comentário do professor" textarea value={explanation} onChange={(event: any) => { markTemplateEdited(); setExplanation(event.target.value); }} />
-        </div>
-        <div className="mt-6 flex justify-end gap-3">
-          <PremiumButton variant="secondary" onClick={onClose}>Cancelar</PremiumButton>
-          <PremiumButton icon={<CheckCircle2 size={18} />} onClick={create} disabled={saving}>Salvar e vincular</PremiumButton>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ModalHeader({ title, subtitle, onClose, icon }: { title: string; subtitle: string; onClose: () => void; icon: React.ReactNode }) {
-  return (
-    <div className="mb-5 flex items-start justify-between gap-4">
-      <div className="flex items-start gap-4">
-        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-950 text-amber-300">{icon}</div>
-        <div>
-          <h2 className="text-xl font-semibold text-slate-950">{title}</h2>
-          <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
-        </div>
-      </div>
-      <button type="button" onClick={onClose} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100">
-        <X size={18} />
-      </button>
     </div>
   );
 }

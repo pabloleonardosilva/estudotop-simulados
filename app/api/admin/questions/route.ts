@@ -6,6 +6,7 @@ import { EVALUATED_TOPICS_REQUIRED_MESSAGE, normalizeEvaluatedTopics } from "@/l
 import { richTextToPlainText } from "@/lib/utils/rich-text";
 import { predictDifficultyAI } from "@/lib/utils/question-difficulty-ai";
 import { requireAdmin } from "@/lib/server/authGuard";
+import { fetchAllPages } from "@/lib/server/supabasePagination";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
 
 type AlternativeInput = {
@@ -30,12 +31,12 @@ type CandidateAlternative = AlternativeInput & {
 
 const SIMULADO_EDITOR_QUESTION_SELECT = `
   id, code, statement, explanation_text, status, difficulty_level,
-  evaluated_topics, year, question_type,
+  evaluated_topics, year, orgao, image_url, question_type, inspiration_board_id,
   exam_boards:exam_board_id (id, name),
   discipline_id, discipline:discipline_id (id, name),
   subjects:subject_id (id, name, discipline_id, disciplines:discipline_id (id, name)),
   question_subjects (subjects (id, name, discipline_id, disciplines:discipline_id (id, name))),
-  question_alternatives (id, label, text, is_correct, order_number),
+  question_alternatives (id, label, text, image_url, is_correct, order_number),
   simulado_questions (id, simulados:simulado_id (id, title, status))
 `;
 
@@ -49,6 +50,7 @@ async function fetchPublishedQuestions(supabase: SupabaseClient) {
       .select(SIMULADO_EDITOR_QUESTION_SELECT)
       .eq("status", "published")
       .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
       .range(from, from + pageSize - 1);
 
     if (error) throw new Error(error.message);
@@ -61,26 +63,35 @@ async function fetchPublishedQuestions(supabase: SupabaseClient) {
 }
 
 async function fetchJornadaQuestionIds(supabase: SupabaseClient) {
-  const { data: jornadaSimulados, error } = await supabase
+  // Paginado: uma consulta única para em 1.000 vínculos sem avisar e o filtro
+  // "Excluir questões da Jornada" deixaria passar questões que já estão nela.
+  const jornadaSimulados = await fetchAllPages<{ jornada_id: string; simulado_id: string }>((from, to) => supabase
     .from("jornada_simulados")
-    .select("jornada_id, simulado_id");
-  if (error) throw new Error(error.message);
+    .select("jornada_id, simulado_id", { count: "exact" })
+    .order("id", { ascending: true })
+    .range(from, to));
 
-  const simuladoIds = Array.from(new Set((jornadaSimulados || []).map((link) => link.simulado_id).filter(Boolean)));
-  const { data: simuladoQuestions, error: questionsError } = simuladoIds.length
-    ? await supabase.from("simulado_questions").select("simulado_id, question_id").in("simulado_id", simuladoIds)
-    : { data: [], error: null };
-  if (questionsError) throw new Error(questionsError.message);
+  const simuladoIds = Array.from(new Set(jornadaSimulados.map((link) => link.simulado_id).filter(Boolean)));
+  const simuladoQuestions: Array<{ simulado_id: string; question_id: string }> = [];
+  for (let index = 0; index < simuladoIds.length; index += 200) {
+    const batch = simuladoIds.slice(index, index + 200);
+    simuladoQuestions.push(...await fetchAllPages<{ simulado_id: string; question_id: string }>((from, to) => supabase
+      .from("simulado_questions")
+      .select("simulado_id, question_id", { count: "exact" })
+      .in("simulado_id", batch)
+      .order("id", { ascending: true })
+      .range(from, to)));
+  }
 
   const bySimulado = new Map<string, Set<string>>();
-  for (const link of simuladoQuestions || []) {
+  for (const link of simuladoQuestions) {
     const ids = bySimulado.get(link.simulado_id) || new Set<string>();
     ids.add(link.question_id);
     bySimulado.set(link.simulado_id, ids);
   }
 
   const byJornada = new Map<string, Set<string>>();
-  for (const link of jornadaSimulados || []) {
+  for (const link of jornadaSimulados) {
     const ids = byJornada.get(link.jornada_id) || new Set<string>();
     bySimulado.get(link.simulado_id)?.forEach((questionId) => ids.add(questionId));
     byJornada.set(link.jornada_id, ids);

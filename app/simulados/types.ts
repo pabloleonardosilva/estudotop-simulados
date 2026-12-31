@@ -22,6 +22,7 @@ export type QuestionAlternative = {
   id: string;
   label: string;
   text: string;
+  image_url?: string | null;
   is_correct: boolean;
   order_number: number | null;
 };
@@ -35,6 +36,9 @@ export type BankQuestion = {
   status: string | null;
   difficulty_level: number | null;
   year?: number | null;
+  orgao?: string | null;
+  image_url?: string | null;
+  inspiration_board_id?: string | null;
   question_type?: string | null;
   exam_boards?: ExamBoard | null;
   discipline_id?: string | null;

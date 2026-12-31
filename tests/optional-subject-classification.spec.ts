@@ -387,7 +387,7 @@ test.describe("resultado do aluno — Disciplina mista", () => {
 });
 
 test.describe("filtros do Banco de Questões", () => {
-  const { context } = loadModule("app/questoes/page-client.tsx", {});
+  const { context } = loadModule("lib/questions/question-filters.ts", {});
   const topics = baseTables().topics as any[];
   topics.push({ id: "t-con-adi", name: "ADI", subject_id: CONSTITUCIONALISMO, discipline_id: DIREITO });
 
@@ -490,8 +490,7 @@ test.describe("estado canônico após salvar (SS)", () => {
 });
 
 test.describe("Usar como modelo no Criador Manual (UM)", () => {
-  const picker = loadModule("app/components/questions/QuestionTemplatePicker.tsx", {}).exports;
-  const { context } = loadModule("app/questoes/nova/page-client.tsx", { "../../components/questions/QuestionTemplatePicker": picker });
+  const { context } = loadModule("lib/questions/question-template.ts", {});
   const boards = [{ id: "b-et", name: "Estudo TOP" }, { id: "b-fgv", name: "FGV" }, { id: "b-cesp", name: "Cebraspe" }];
   function template(overrides: Row = {}) {
     return {

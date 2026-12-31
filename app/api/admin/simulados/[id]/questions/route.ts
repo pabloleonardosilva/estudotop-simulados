@@ -16,6 +16,17 @@ type SimuladoQuestionRelationRow = {
   status: string;
 };
 
+type SimuladoQuestionLink = {
+  id: string;
+  simulado_id: string;
+  question_id: string;
+  order_number: number;
+  points: number;
+  status: string;
+};
+
+const MAX_LINK_ATTEMPTS = 6;
+
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -26,7 +37,9 @@ export async function POST(
   try {
     const { id } = await params;
     const body = await request.json();
-    const questionIds = Array.isArray(body.question_ids) ? body.question_ids.map(String).filter(Boolean) : [];
+    const questionIds: string[] = Array.isArray(body.question_ids)
+      ? Array.from(new Set<string>(body.question_ids.map(String).filter(Boolean)))
+      : [];
 
     if (questionIds.length === 0) {
       return NextResponse.json({ ok: false, message: "Selecione pelo menos uma questão." }, { status: 400 });
@@ -46,10 +59,14 @@ export async function POST(
       }
     }
 
-    const { data: questionStatuses } = await supabase
+    const { data: questionStatuses, error: statusError } = await supabase
       .from("questions")
       .select("id, code, status, evaluated_topics")
       .in("id", questionIds);
+
+    if (statusError) {
+      return NextResponse.json({ ok: false, message: "Não foi possível verificar as questões selecionadas." }, { status: 400 });
+    }
 
     const annulledIds = (questionStatuses || []).filter((q) => q.status === "annulled").map((q) => q.id);
     if (annulledIds.length > 0) {
@@ -61,40 +78,63 @@ export async function POST(
       return NextResponse.json({ ok: false, message: "Questões arquivadas não podem ser adicionadas a simulados." }, { status: 400 });
     }
 
-    const { data: existing, error: existingError } = await supabase
-      .from("simulado_questions")
-      .select("question_id, order_number")
-      .eq("simulado_id", id)
-      .order("order_number", { ascending: false });
+    // unique_simulado_questions_question impede a mesma questão duas vezes e
+    // unique_simulado_questions_order, duas questões na mesma posição. Numa
+    // adição simultânea o banco recusa a segunda com 23505: relê os vínculos e
+    // refaz só o que ainda faltar.
+    for (let attempt = 1; attempt <= MAX_LINK_ATTEMPTS; attempt += 1) {
+      const { data: existing, error: existingError } = await supabase
+        .from("simulado_questions")
+        .select("id, simulado_id, question_id, order_number, points, status")
+        .eq("simulado_id", id)
+        .order("order_number", { ascending: false });
 
-    if (existingError) {
-      return NextResponse.json({ ok: false, message: existingError.message }, { status: 400 });
+      if (existingError) {
+        return NextResponse.json({ ok: false, message: existingError.message }, { status: 400 });
+      }
+
+      const linked = (existing || []) as SimuladoQuestionLink[];
+      const linkedIds = new Set(linked.map((item) => item.question_id));
+      const requestedLinks = linked.filter((item) => questionIds.includes(item.question_id));
+      const maxOrder = linked[0]?.order_number || 0;
+      const rows = questionIds
+        .filter((questionId) => !linkedIds.has(questionId))
+        .map((questionId, index) => ({
+          simulado_id: id,
+          question_id: questionId,
+          order_number: maxOrder + index + 1,
+          points: 1,
+          status: "active",
+          is_required: true,
+        }));
+
+      if (rows.length === 0) {
+        return NextResponse.json({ ok: true, message: "As questões selecionadas já estavam no simulado.", relations: requestedLinks, added_count: 0 });
+      }
+
+      const { data: inserted, error } = await supabase
+        .from("simulado_questions")
+        .insert(rows)
+        .select("id, simulado_id, question_id, order_number, points, status");
+
+      if (!error) {
+        return NextResponse.json({
+          ok: true,
+          message: `${rows.length} questão(ões) adicionada(s) ao simulado.`,
+          relations: [...requestedLinks, ...((inserted || []) as SimuladoQuestionLink[])],
+          added_count: rows.length,
+        });
+      }
+
+      if (error.code !== "23505") {
+        return NextResponse.json({ ok: false, message: error.message }, { status: 400 });
+      }
     }
 
-    const existingIds = new Set((existing || []).map((item: { question_id: string }) => item.question_id));
-    const maxOrder = existing?.[0]?.order_number || 0;
-    const rows = questionIds
-      .filter((questionId: string) => !existingIds.has(questionId))
-      .map((questionId: string, index: number) => ({
-        simulado_id: id,
-        question_id: questionId,
-        order_number: maxOrder + index + 1,
-        points: 1,
-        status: "active",
-        is_required: true,
-      }));
-
-    if (rows.length === 0) {
-      return NextResponse.json({ ok: true, message: "As questões selecionadas já estavam no simulado." });
-    }
-
-    const { error } = await supabase.from("simulado_questions").insert(rows);
-
-    if (error) {
-      return NextResponse.json({ ok: false, message: error.message }, { status: 400 });
-    }
-
-    return NextResponse.json({ ok: true, message: `${rows.length} questão(ões) adicionada(s) ao simulado.` });
+    return NextResponse.json(
+      { ok: false, message: "Outra alteração estava em andamento neste simulado. Tente novamente." },
+      { status: 409 },
+    );
   } catch (error) {
     return NextResponse.json(
       { ok: false, message: error instanceof Error ? error.message : "Erro inesperado ao adicionar questões." },

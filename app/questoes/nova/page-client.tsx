@@ -17,7 +17,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import PageBackground from "../../components/ui/PageBackground";
 import PageHeader from "../../components/ui/PageHeader";
 import PremiumButton from "../../components/ui/PremiumButton";
@@ -35,12 +35,16 @@ import { normalizeEvaluatedTopics } from "@/lib/questions/evaluated-topics";
 import { primarySubjectId } from "@/lib/questions/question-subjects";
 import { hasMeaningfulRichText, richTextToPlainText } from "@/lib/utils/rich-text";
 import QuestionActionModal, { type QuestionActionModalState } from "../../components/questions/QuestionActionModal";
-import QuestionTemplatePicker, {
-  getTemplateAlternatives,
-  getTemplateDisciplineId,
-  getTemplateSubjectIds,
-  type TemplateQuestion,
-} from "../../components/questions/QuestionTemplatePicker";
+import QuestionTemplatePicker, { type TemplateQuestion } from "../../components/questions/QuestionTemplatePicker";
+import {
+  bankTemplateHref,
+  bankTemplateInitialState,
+  bankTemplatePayload,
+  defaultAlternatives,
+  findEstudoTopBoard,
+  trueFalseAlternatives,
+  type BankTemplateQuestion,
+} from "@/lib/questions/question-template";
 
 type Alternative = {
   label: string;
@@ -99,18 +103,6 @@ type QuestionDraft = {
   alternatives: Alternative[];
 };
 
-const defaultAlternatives: Alternative[] = [
-  { label: "A", text: "", image_url: "", is_correct: false, showImage: false },
-  { label: "B", text: "", image_url: "", is_correct: false, showImage: false },
-  { label: "C", text: "", image_url: "", is_correct: false, showImage: false },
-  { label: "D", text: "", image_url: "", is_correct: false, showImage: false },
-];
-
-const trueFalseAlternatives: Alternative[] = [
-  { label: "C", text: "Certo", image_url: "", is_correct: false, showImage: false },
-  { label: "E", text: "Errado", image_url: "", is_correct: false, showImage: false },
-];
-
 const OWL_MARK = "\u{1F989}\uFE0F";
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -163,47 +155,6 @@ function formatDuplicateAlternativeMessage(groups: string[][]) {
   return `As alternativas ${details} estão com o mesmo texto. Ajuste antes de salvar.`;
 }
 
-function findEstudoTopBoard(boards: Board[]) {
-  return boards.find((board) => {
-    const normalized = normalizeBoardComparableName(board.name);
-    return normalized === "estudo top" || normalized === "estudotop" || normalized.includes("estudo top");
-  }) || null;
-}
-
-export type BankTemplateQuestion = TemplateQuestion & {
-  orgao?: string | null;
-  evaluated_topics?: string[] | null;
-  inspiration_board?: { id: string; name: string } | null;
-};
-
-// "Usar como modelo" do Banco: nova questão Estudo TOP; a inspiração é a inspiração já existente
-// da questão-modelo ou, se ela não for Estudo TOP, a própria banca dela.
-function templateInspirationBoardId(template: BankTemplateQuestion) {
-  const originalBoardId = template.exam_boards?.id || template.exam_board_id || null;
-  return template.inspiration_board?.id || (/estudo\s*top/i.test(template.exam_boards?.name || "") ? null : originalBoardId);
-}
-
-function bankTemplateInitialState(template: BankTemplateQuestion | null | undefined, boards: Board[]) {
-  if (!template) return null;
-  const questionType: "multiple_choice" | "true_false" = template.question_type === "true_false" ? "true_false" : "multiple_choice";
-  const alternatives = getTemplateAlternatives(template);
-  const estudoTopBoard = findEstudoTopBoard(boards);
-  return {
-    questionType,
-    disciplineId: getTemplateDisciplineId(template),
-    subjectIds: getTemplateSubjectIds(template),
-    boardId: estudoTopBoard?.id || "",
-    statement: template.statement || "",
-    evaluatedTopics: normalizeEvaluatedTopics(template.evaluated_topics),
-    imageUrl: template.image_url || "",
-    difficulty: template.difficulty_level || null,
-    alternatives: alternatives.length ? alternatives : questionType === "true_false" ? trueFalseAlternatives : defaultAlternatives,
-    inspirationBoardId: templateInspirationBoardId(template),
-    orgao: template.orgao || null,
-    estudoTopFound: Boolean(estudoTopBoard),
-  };
-}
-
 export default function NovaQuestaoClient({
   disciplines,
   subjects,
@@ -219,6 +170,7 @@ export default function NovaQuestaoClient({
   bankTemplate?: BankTemplateQuestion | null;
   returnTo?: string | null;
 }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const [bankTemplateInitial] = useState(() => bankTemplateInitialState(bankTemplate, boards));
   const [questionType, setQuestionType] = useState<"multiple_choice" | "true_false">(bankTemplateInitial?.questionType || "multiple_choice");
@@ -231,10 +183,10 @@ export default function NovaQuestaoClient({
   const [evaluatedTopics, setEvaluatedTopics] = useState<string[]>(bankTemplateInitial?.evaluatedTopics || []);
   const [showStatementImage, setShowStatementImage] = useState(Boolean(bankTemplateInitial?.imageUrl));
   const [imageUrl, setImageUrl] = useState(bankTemplateInitial?.imageUrl || "");
-  const [explanation, setExplanation] = useState("");
-  const [year, setYear] = useState(String(CURRENT_YEAR));
+  const [explanation, setExplanation] = useState(bankTemplateInitial?.explanation || "");
+  const [year, setYear] = useState(bankTemplateInitial?.year || String(CURRENT_YEAR));
   const [difficulty, setDifficulty] = useState<number | null>(bankTemplateInitial?.difficulty ?? null);
-  const [status, setStatus] = useState<"draft" | "pending_review" | "published" | "archived">(bankTemplateInitial ? "draft" : "pending_review");
+  const [status, setStatus] = useState<"draft" | "pending_review" | "published" | "archived">(bankTemplateInitial?.status || "pending_review");
   const [alternatives, setAlternatives] = useState<Alternative[]>(bankTemplateInitial?.alternatives || defaultAlternatives);
 
   const [saving, setSaving] = useState(false);
@@ -360,34 +312,10 @@ export default function NovaQuestaoClient({
     });
   }
 
+  // Mesmo caminho do botão do Banco: a página recarrega o Criador com a questão-modelo.
   function loadTemplate(question: TemplateQuestion) {
-    const nextType = question.question_type === "true_false" ? "true_false" : "multiple_choice";
-    const nextAlternatives = getTemplateAlternatives(question);
-
-    setQuestionType(nextType);
-    setDisciplineId(getTemplateDisciplineId(question) || disciplines[0]?.id || "");
-    setSubjectIds(getTemplateSubjectIds(question));
-    setBoardId(question.exam_boards?.id || question.exam_board_id || "");
-    setStatement(question.statement || "");
-    setShowStatementImage(Boolean(question.image_url));
-    setImageUrl(question.image_url || "");
-    setExplanation(question.explanation_text || "");
-    setEvaluatedTopics(normalizeEvaluatedTopics((question as TemplateQuestion & { evaluated_topics?: string[] | null }).evaluated_topics));
-    setYear(question.year ? String(question.year) : "");
-    setDifficulty(question.difficulty_level || null);
-    setStatus("pending_review");
-    setAlternatives(nextAlternatives.length ? nextAlternatives : nextType === "true_false" ? trueFalseAlternatives : defaultAlternatives);
-    setTemplateLoaded(true);
-    setTemplateAdjusted(false);
-    setBankTemplateMode(false);
     setShowTemplatePicker(false);
-    setActionModal({
-      open: true,
-      tone: "duplicate",
-      title: "Modelo carregado",
-      message: "A questão original não será alterada. A primeira modificação trocará a banca para Estudo TOP e atualizará o ano.",
-      onClose: () => setActionModal(null),
-    });
+    if (question.id !== bankTemplate?.id) router.push(bankTemplateHref(question.id, returnTo || "/questoes"));
   }
 
   useEffect(() => {
@@ -638,9 +566,8 @@ export default function NovaQuestaoClient({
           is_in_question_bank: true,
           ...(bankTemplateMode && bankTemplateInitial
             ? {
-                inspiration_board_id: estudoTopBoard && boardId === estudoTopBoard.id ? bankTemplateInitial.inspirationBoardId : null,
+                ...bankTemplatePayload(bankTemplateInitial, boardId, boardOptions),
                 orgao: bankTemplateInitial.orgao,
-                use_as_template: true,
               }
             : {}),
         }),

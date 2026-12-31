@@ -1,9 +1,10 @@
 "use client";
 
-import { type ChangeEvent, type ClipboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type ClipboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
+  Copy,
   ArchiveRestore,
   Ban,
   Check,
@@ -194,6 +195,18 @@ function stripHtml(input: string) {
 
 function hasInlineImage(input: string) {
   return /<img[^>]*>/i.test(input || "");
+}
+
+// Validação única do editor: usada ao salvar questão existente e na criação.
+export function validateQuestionBeforePersist(draft: EditableQuestion): string | null {
+  if (!draft.discipline_id) return "Selecione a disciplina da questão.";
+  if (!draft.exam_board_id) return "Selecione a banca organizadora.";
+  if (draft.year && !/^\d{4}$/.test(draft.year)) return "Informe um ano válido com 4 dígitos.";
+  if (!stripHtml(draft.statement).trim() || stripHtml(draft.statement).trim().length < 10) return "Informe um enunciado válido.";
+  if (normalizeEvaluatedTopics(draft.evaluated_topics).length === 0) return "Informe pelo menos um tópico avaliado pela questão.";
+  if (!draft.alternatives.some((a) => a.is_correct)) return "Marque a resposta correta da questão.";
+  if (draft.alternatives.some((a) => !stripHtml(a.text || "").trim() && !hasInlineImage(a.text || "") && !a.image_url?.trim())) return "Todas as alternativas/assertivas precisam ter texto ou imagem.";
+  return null;
 }
 
 type DraftContentMode = "full" | "text-only";
@@ -560,6 +573,19 @@ export type QuestionEditorProps = {
   draftContentMode?: DraftContentMode;
   /** Agrupa prompts de rascunho para evitar vários modais sobrepostos na mesma tela. */
   draftPromptGroupKey?: string;
+  /** Abre o Criador do Banco com esta questão como modelo. Sem ele, a ação não aparece. */
+  onUseAsTemplate?: (questionId: string) => void;
+  /**
+   * Criação: a questão ainda não existe no Banco. Os campos são os mesmos; saem
+   * código, status, Visualizar, rascunho local e as ações do rodapé, porque o
+   * salvamento é de quem abriu o editor (que recebe o valor por onChange).
+   */
+  creation?: {
+    label: string;
+    onChange: (value: EditableQuestion) => void;
+    locked?: boolean;
+    actions?: ReactNode;
+  };
 };
 
 // ─── QuestionEditor ───────────────────────────────────────────────────────────
@@ -587,6 +613,8 @@ export default function QuestionEditor({
   saveMode = "review",
   draftContentMode = "full",
   draftPromptGroupKey,
+  onUseAsTemplate,
+  creation,
 }: QuestionEditorProps) {
   const [question, setQuestion] = useState<EditableQuestion>(() => toEditableQuestion(initialQuestion));
   const [processing, setProcessing] = useState(false);
@@ -600,6 +628,8 @@ export default function QuestionEditor({
   const isReadyToPublish = question.status === "ready_to_publish";
   const imagePending = isQuestionImagePending(question);
   const topicsPending = !hasEvaluatedTopics(question.evaluated_topics);
+  // Questão nova nasce sem tópicos: fica só o aviso no topo, sem o destaque âmbar do cartão.
+  const highlightTopicsPending = topicsPending && !creation;
 
   const filteredSubjects = useMemo(
     () => subjects.filter((s) => s.discipline_id === question.discipline_id),
@@ -630,9 +660,13 @@ export default function QuestionEditor({
     setQuestion((current) => ({ ...current, ...updates }));
   }, []);
 
+  const isCreation = Boolean(creation);
+  const onCreationChange = creation?.onChange;
+  useEffect(() => { onCreationChange?.(question); }, [onCreationChange, question]);
+
   const hasDraftContent = useCallback(
-    (value: EditableQuestion) => hasMeaningfulDraftContent(value, baselineDraftRef.current, draftContentMode),
-    [draftContentMode],
+    (value: EditableQuestion) => !isCreation && hasMeaningfulDraftContent(value, baselineDraftRef.current, draftContentMode),
+    [draftContentMode, isCreation],
   );
 
   const restoreSavedDraft = useCallback((value: EditableQuestion) => { setQuestion(value); }, []);
@@ -730,23 +764,12 @@ export default function QuestionEditor({
     });
   }, []);
 
-  const validateBeforePersist = useCallback((draft: EditableQuestion) => {
-    if (!draft.discipline_id) return "Selecione a disciplina da questão.";
-    if (!draft.exam_board_id) return "Selecione a banca organizadora.";
-    if (draft.year && !/^\d{4}$/.test(draft.year)) return "Informe um ano válido com 4 dígitos.";
-    if (!stripHtml(draft.statement).trim() || stripHtml(draft.statement).trim().length < 10) return "Informe um enunciado válido.";
-    if (normalizeEvaluatedTopics(draft.evaluated_topics).length === 0) return "Informe pelo menos um tópico avaliado pela questão.";
-    if (!draft.alternatives.some((a) => a.is_correct)) return "Marque a resposta correta da questão.";
-    if (draft.alternatives.some((a) => !stripHtml(a.text || "").trim() && !hasInlineImage(a.text || "") && !a.image_url?.trim())) return "Todas as alternativas/assertivas precisam ter texto ou imagem.";
-    return null;
-  }, []);
-
   const persistQuestion = useCallback(
     async (
       statusToSave?: "pending_review" | "ready_to_publish" | "published" | "archived",
       opts?: { silent?: boolean },
     ): Promise<{ ok: boolean; message?: string }> => {
-      const err = validateBeforePersist(question);
+      const err = validateQuestionBeforePersist(question);
       if (err) { if (!opts?.silent) onError?.(err); return { ok: false, message: err }; }
 
       setProcessing(true);
@@ -795,7 +818,7 @@ export default function QuestionEditor({
         setProcessing(false);
       }
     },
-    [clearDraft, onError, onPersisted, question, validateBeforePersist],
+    [clearDraft, onError, onPersisted, question],
   );
 
   const saveQuestion = useCallback(async () => {
@@ -924,7 +947,7 @@ export default function QuestionEditor({
           <div className="pointer-events-none absolute -inset-[10px] -z-10 rounded-[2.5rem] bg-gradient-to-b from-blue-400/30 via-cyan-400/10 to-transparent blur-[32px]" />
           <div className="pointer-events-none absolute -inset-[2px] -z-10 rounded-[2.25rem] bg-gradient-to-b from-blue-300/50 via-blue-400/10 to-transparent blur-[8px]" />
         </>
-      ) : topicsPending ? (
+      ) : highlightTopicsPending ? (
         <>
           <div className="pointer-events-none absolute -inset-[10px] -z-10 rounded-[2.5rem] bg-gradient-to-b from-amber-400/30 via-yellow-400/10 to-transparent blur-[32px]" />
           <div className="pointer-events-none absolute -inset-[2px] -z-10 rounded-[2.25rem] bg-gradient-to-b from-amber-300/50 via-amber-400/10 to-transparent blur-[8px]" />
@@ -936,14 +959,15 @@ export default function QuestionEditor({
       <article
         data-question-editor
         data-question-id={question.id}
-        className={`overflow-hidden rounded-[2rem] border backdrop-blur-sm transition-all duration-300 ${
+        inert={creation?.locked}
+        className={`${creation?.locked ? "opacity-60 " : ""}overflow-hidden rounded-[2rem] border backdrop-blur-sm transition-all duration-300 ${
           isSelected
             ? "border-violet-500/40 bg-white/[0.04] shadow-xl shadow-black/30 ring-1 ring-violet-500/20"
             : queuedForPublication
               ? "border-amber-500/30 bg-white/[0.03] shadow-xl shadow-black/30 ring-1 ring-amber-500/15"
               : imagePending
                 ? "border-blue-400/60 bg-white/[0.03] shadow-2xl shadow-blue-900/40 ring-2 ring-blue-400/25"
-                : topicsPending
+                : highlightTopicsPending
                   ? "border-amber-400/60 bg-white/[0.03] shadow-2xl shadow-amber-900/40 ring-2 ring-amber-400/25"
                   : "border-white/[0.07] bg-white/[0.03] shadow-xl shadow-black/30 hover:-translate-y-0.5 hover:border-white/[0.12]"
         }`}
@@ -976,12 +1000,18 @@ export default function QuestionEditor({
               </button>
             )}
 
-            <button type="button" onClick={() => navigator.clipboard.writeText(question.code)} title="Copiar código"
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.07] px-3 py-1 text-xs font-bold text-white/80 transition hover:bg-white/[0.12] active:scale-95">
-              {question.code}
-            </button>
+            {creation ? (
+              <span className="inline-flex items-center rounded-full border border-orange-400/30 bg-orange-400/10 px-3 py-1 text-xs font-bold text-orange-300">
+                {creation.label}
+              </span>
+            ) : (
+              <button type="button" onClick={() => navigator.clipboard.writeText(question.code)} title="Copiar código"
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.07] px-3 py-1 text-xs font-bold text-white/80 transition hover:bg-white/[0.12] active:scale-95">
+                {question.code}
+              </button>
+            )}
 
-            {isReadyToPublish ? (
+            {creation ? null : isReadyToPublish ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/[0.12] px-3 py-1 text-xs font-semibold text-emerald-300">
                 <CheckCircle2 size={12} /> Na fila de publicação
               </span>
@@ -1020,12 +1050,12 @@ export default function QuestionEditor({
             )}
           </div>
 
-          <button type="button"
+          {creation ? creation.actions : <button type="button"
             onClick={() => setActionModal({ title: "Visualizar no simulado", message: "Abrir esta questão no modo apresentação, em uma janela separada?", confirmLabel: "Abrir apresentação", variant: "preview", onConfirm: openPreview })}
             disabled={processing}
             className="inline-flex items-center gap-2 rounded-xl border border-white/[0.09] bg-white/[0.05] px-3 py-2 text-xs font-semibold text-white/60 transition hover:border-orange-400/30 hover:bg-orange-400/[0.08] hover:text-orange-300 disabled:opacity-50">
             <Eye size={14} /> Visualizar
-          </button>
+          </button>}
         </div>
 
         {/* Metadata bar */}
@@ -1275,7 +1305,7 @@ export default function QuestionEditor({
         </div>
 
         {/* Footer */}
-        <div className="sticky bottom-0 z-10 flex flex-col gap-3 rounded-b-[2rem] border-t border-white/[0.06] bg-black/10 px-6 py-4 backdrop-blur-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+        {!creation && <div className="sticky bottom-0 z-10 flex flex-col gap-3 rounded-b-[2rem] border-t border-white/[0.06] bg-black/10 px-6 py-4 backdrop-blur-sm sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
           {!isReadyToPublish && onTogglePublicationQueue && (
             <button type="button" onClick={() => onTogglePublicationQueue(question.id)} disabled={processing}
               className={`mr-auto inline-flex items-center gap-2.5 rounded-xl border px-4 py-2 text-sm font-bold transition disabled:opacity-50 ${queuedForPublication ? "border-amber-500/30 bg-amber-500/[0.12] text-amber-300" : "border-white/[0.09] bg-white/[0.04] text-white/50 hover:border-amber-500/30 hover:bg-amber-500/[0.08] hover:text-amber-300"}`}
@@ -1292,6 +1322,14 @@ export default function QuestionEditor({
             className="inline-flex items-center gap-2 rounded-xl border border-[#ff6047] bg-[#ff2800]/35 px-4 py-2.5 text-sm font-bold text-white shadow-[0_0_28px_rgba(255,40,0,0.44)] transition hover:-translate-y-0.5 hover:border-[#ff8a73] hover:bg-[#ff2800]/55 hover:text-white hover:shadow-[0_0_40px_rgba(255,40,0,0.66)] disabled:opacity-40">
             {processing ? <Loader2 className="animate-spin" size={15} /> : <Archive size={15} />} Descartar
           </button>
+
+          {onUseAsTemplate && (
+            <button type="button" disabled={processing}
+              onClick={() => setActionModal({ title: "Usar como modelo", message: "Criar uma nova questão a partir desta? Será usada a última versão salva e a original não será alterada.", confirmLabel: "Usar como modelo", variant: "preview", onConfirm: () => onUseAsTemplate(question.id) })}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.09] bg-white/[0.06] px-4 py-2.5 text-sm font-semibold text-white/70 transition hover:border-white/[0.15] hover:bg-white/[0.10] hover:text-white/90 disabled:opacity-40">
+              <Copy size={15} /> Usar como modelo
+            </button>
+          )}
 
           <button type="button" disabled={processing}
             onClick={() => setActionModal({
@@ -1338,7 +1376,7 @@ export default function QuestionEditor({
               {processing ? <Loader2 className="animate-spin" size={16} /> : <CheckCircle2 size={16} />} Publicar
             </button>
           )}
-        </div>
+        </div>}
       </article>
     </div>
   );
