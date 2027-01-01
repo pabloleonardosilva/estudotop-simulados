@@ -15,6 +15,7 @@ const RESEND_COOLDOWN_MS = 60_000;
 const MAX_SENDS_PER_HOUR = 5;
 const SEND_ATTEMPTS = 2;
 export const EVENT_FIRST_ACCESS_SOURCE = "event_enrollment";
+export const JORNADA_FIRST_ACCESS_SOURCE = "jornada_enrollment";
 const RESOURCE = "simulado_event_participants";
 const SENT = "event_enrollment_email_sent";
 const FAILED = "event_enrollment_email_failed";
@@ -71,14 +72,14 @@ async function canSendAgain(supabase: SupabaseClient, studentId: string) {
   return !data.some((row) => Date.now() - new Date(row.created_at).getTime() < RESEND_COOLDOWN_MS);
 }
 
-type FirstAccessLink = { token: string; expiresAt: string };
+export type FirstAccessLink = { token: string; expiresAt: string };
 
 /**
- * Devolve o link de primeira senha do fluxo de Eventos: o mesmo, com a validade original,
+ * Devolve o link de primeira senha de Eventos e matrículas em Jornadas: o mesmo, com a validade original,
  * enquanto estiver válido; senão, um novo. Nunca invalida links existentes, pois o pedido
  * pode partir de terceiros. Ao definir a senha, todos são encerrados juntos.
  */
-async function getFirstAccessLink(supabase: SupabaseClient, student: { id: string; name: string | null; email: string }, eventId: string): Promise<FirstAccessLink> {
+export async function getFirstAccessLink(supabase: SupabaseClient, student: { id: string; name: string | null; email: string }, metadata: { source: string } & Record<string, string>): Promise<FirstAccessLink> {
   const { data: current, error } = await supabase
     .from("student_registration_confirmations")
     .select("id,token_hash,expires_at")
@@ -104,7 +105,7 @@ async function getFirstAccessLink(supabase: SupabaseClient, student: { id: strin
     email: student.email,
     token_hash: hashEmailActionToken(token),
     expires_at: expiresAt,
-    metadata: { source: EVENT_FIRST_ACCESS_SOURCE, event_id: eventId },
+    metadata,
   });
   if (insertError) throw new Error("EVENT_ENROLLMENT_LINK_CREATION_FAILED");
   return { token, expiresAt };
@@ -113,7 +114,7 @@ async function getFirstAccessLink(supabase: SupabaseClient, student: { id: strin
 const dateLabel = (value: string) =>
   new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(new Date(value));
 
-const validityLabel = (expiresAt: string) => `até ${dateLabel(expiresAt)} (horário de Brasília)`;
+export const validityLabel = (expiresAt: string) => `até ${dateLabel(expiresAt)} (horário de Brasília)`;
 
 /** Modelo padrão da confirmação. Dados do Simulado que não existem não são exibidos. */
 export async function buildEnrollmentEmail(supabase: SupabaseClient, input: { eventId: string; studentName: string | null; firstAccessToken: string | null; linkExpiresAt?: string; purchasedProduct?: string }) {
@@ -170,7 +171,7 @@ export async function sendEnrollmentConfirmation(supabase: SupabaseClient, parti
     const resendApiKey = process.env.RESEND_API_KEY;
     if (!resendApiKey) throw new Error("RESEND_API_KEY_NOT_CONFIGURED");
 
-    const link = profile.must_change_password ? await getFirstAccessLink(supabase, student, participant.event_id) : null;
+    const link = profile.must_change_password ? await getFirstAccessLink(supabase, student, { source: EVENT_FIRST_ACCESS_SOURCE, event_id: participant.event_id }) : null;
 
     const email = await buildEnrollmentEmail(supabase, { eventId: participant.event_id, studentName: student.name, firstAccessToken: link?.token ?? null, linkExpiresAt: link?.expiresAt });
     // Mesma inscrição e mesmo conteúdo = mesma chave: a repetição após resposta perdida
@@ -223,7 +224,7 @@ export async function resendEnrollmentInstructions(supabase: SupabaseClient, inp
   try {
     const { data: student } = await supabase.from("students").select("id,name,email").eq("id", input.studentId).maybeSingle();
     if (!student?.email) throw new Error("EVENT_ENROLLMENT_ACCOUNT_UNAVAILABLE");
-    const link = await getFirstAccessLink(supabase, student, input.eventId);
+    const link = await getFirstAccessLink(supabase, student, { source: EVENT_FIRST_ACCESS_SOURCE, event_id: input.eventId });
     // A chave muda a cada minuto: pedidos simultâneos geram uma mensagem e um novo pedido legítimo, outra.
     const idempotencyKey = `event-first-access-${input.studentId}-${Math.floor(Date.now() / RESEND_COOLDOWN_MS)}`;
     await sendFirstAccessEmail(input.studentId, undefined, { issuedLink: { token: link.token, validity: validityLabel(link.expiresAt), idempotencyKey } });

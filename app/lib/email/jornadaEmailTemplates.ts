@@ -1,65 +1,4 @@
-type JornadaEnrollmentParams = {
-  studentName: string;
-  jornadaTitle: string;
-  studentAreaUrl?: string;
-};
-
-export function jornadaEnrollmentTemplate({ studentName, jornadaTitle, studentAreaUrl }: JornadaEnrollmentParams): string {
-  const greeting = studentName ? `Olá, ${escapeHtml(studentName)}!` : "Olá!";
-
-  const ctaButton = studentAreaUrl
-    ? `<div style="margin:28px 0 0;text-align:center;"><a href="${studentAreaUrl}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:800;border-radius:14px;padding:15px 22px;">Acessar minha área do aluno</a></div>`
-    : "";
-
-  return shell(
-    "Temos uma ótima notícia!",
-    `Você foi inserido(a) na Jornada ${jornadaTitle}. Acesse a plataforma e acompanhe sua evolução.`,
-    `
-      <p style="margin:0 0 18px;font-size:16px;line-height:1.65;">${greeting}</p>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Você acaba de ser inserido(a) na jornada:</p>
-      <div style="margin:0 0 22px;padding:20px;border-radius:18px;background:#0f172a;color:#fff;text-align:center;">
-        <p style="margin:0;font-size:19px;font-weight:900;">🎯 ${escapeHtml(jornadaTitle)}</p>
-      </div>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">A partir de agora, você já pode acessar a plataforma <strong style="color:#0f172a;">EstudoTOP Simulados</strong> e acompanhar sua evolução dentro dessa jornada.</p>
-      <h2 style="font-size:18px;margin:26px 0 10px;color:#0f172a;">Mas afinal, o que é uma Jornada de Simulados?</h2>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Uma jornada é um programa de treinamento composto por diversos simulados organizados de forma estratégica ao longo do tempo. Conforme a programação definida para a jornada, novos simulados serão liberados gradualmente para que você possa acompanhar seu desempenho, identificar oportunidades de melhoria e evoluir de forma consistente até a sua prova.</p>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">📌 Todas as informações sobre sua jornada, simulados disponíveis, datas de liberação, resultados e relatórios de desempenho estão disponíveis dentro da plataforma.</p>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Agora é só acessar sua área do aluno e iniciar sua preparação.</p>
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">Desejamos muito sucesso nesta nova etapa da sua caminhada rumo à aprovação!</p>
-      <p style="margin:0;font-size:15px;line-height:1.7;color:#334155;">Conte conosco.<br /><strong style="color:#0f172a;">Equipe EstudoTOP</strong></p>
-      ${ctaButton}
-    `,
-  );
-}
-
-export function jornadaEnrollmentPlainText(studentName: string, jornadaTitle: string): string {
-  const greeting = studentName ? `Olá, ${studentName}!` : "Olá!";
-
-  return `${greeting}
-
-Temos uma ótima notícia para você! 🦉
-
-Você acaba de ser inserido(a) na jornada: ${jornadaTitle}
-
-🎯
-
-A partir de agora, você já pode acessar a plataforma EstudoTOP Simulados e acompanhar sua evolução dentro dessa jornada.
-
-Mas afinal, o que é uma Jornada de Simulados?
-
-Uma jornada é um programa de treinamento composto por diversos simulados organizados de forma estratégica ao longo do tempo. Conforme a programação definida para a jornada, novos simulados serão liberados gradualmente para que você possa acompanhar seu desempenho, identificar oportunidades de melhoria e evoluir de forma consistente até a sua prova.
-
-📌 Todas as informações sobre sua jornada, simulados disponíveis, datas de liberação, resultados e relatórios de desempenho estão disponíveis dentro da plataforma.
-
-Agora é só acessar sua área do aluno e iniciar sua preparação.
-
-Desejamos muito sucesso nesta nova etapa da sua caminhada rumo à aprovação!
-
-Conte conosco.
-
-Equipe EstudoTOP
-www.estudotop.com.br`;
-}
+import type { JornadaReleaseMode } from "@/app/admin/jornadas/utils";
 
 type ScheduleItem = {
   order: number;
@@ -92,15 +31,6 @@ type ReleasedParams = {
   expiresAt: string;
   simuladoUrl: string;
   schedule?: ScheduleItem[];
-};
-
-type ConsolidatedEnrollmentParams = WelcomeParams & {
-  firstSimuladoUrl?: string | null;
-};
-
-type ConsolidatedApprovalParams = ConsolidatedEnrollmentParams & {
-  firstAccessUrl: string;
-  firstAccessExpiresInHours: number;
 };
 
 function formatDate(value: string | null | undefined): string {
@@ -224,159 +154,148 @@ export function jornadaWelcomeTemplate(params: WelcomeParams): string {
   );
 }
 
-function consolidatedJourneyBody(
-  params: ConsolidatedEnrollmentParams,
-  intro: string,
-  ctaUrl: string,
-  ctaLabel: string,
-): string {
-  const firstSimulado = params.firstSimuladoTitle
-    ? `<div style="margin:22px 0;padding:20px;border-radius:18px;background:#fff7ed;border:1px solid #fed7aa;">
-        <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:#ea580c;font-weight:800;">Seu primeiro simulado já está disponível</div>
-        <p style="margin:9px 0 5px;font-size:17px;font-weight:800;color:#0f172a;">${escapeHtml(params.firstSimuladoTitle)}</p>
-        <p style="margin:0;color:#64748b;font-size:13px;">Simulado 1 de ${params.totalSimulados}</p>
-      </div>`
-    : `<div style="margin:22px 0;padding:18px;border-radius:18px;background:#f8fafc;border:1px dashed #cbd5e1;color:#475569;">
-        Ainda não há simulados disponíveis nesta Jornada. Você receberá um aviso quando o primeiro for liberado.
-      </div>`;
+type EnrollmentEmailProps = {
+  studentName: string;
+  jornadaTitle: string;
+  startedAt: string;
+  expiresAt: string;
+  totalSimulados: number;
+  examDate?: string | null;
+  releaseMode: JornadaReleaseMode;
+  schedule: ScheduleItem[];
+  purchasedProduct?: string;
+  accountApproved?: boolean;
+  loginUrl: string;
+  ctaUrl: string;
+  linkValidity: string;
+};
 
+const RELEASE_MODE_TEXT: Record<JornadaReleaseMode, string> = {
+  schedule_only: "Cada novo Simulado é liberado na data prevista no cronograma.",
+  schedule_and_previous: "Cada novo Simulado é liberado na data prevista no cronograma, desde que o anterior já tenha sido concluído.",
+  schedule_and_previous_full_release: "Cada novo Simulado é liberado na data prevista no cronograma, desde que o anterior já tenha sido concluído. Na data do último Simulado, todos os que ainda estiverem bloqueados são liberados.",
+};
+
+const LOGIN_TEXT = "Você já possui uma conta no EstudoTOP Simulados. Portanto, não precisa realizar um novo cadastro nem criar outra senha.";
+const LOGIN_STEPS = [
+  "Clique no botão abaixo.",
+  "Entre com seu e-mail e a senha já cadastrada.",
+  "Acesse o menu “Minhas Jornadas”.",
+  "Localize sua Jornada e acompanhe o cronograma.",
+];
+const RECOVERY_TEXT = "Não lembra sua senha? Na tela de login, utilize a opção “Esqueci minha senha”.";
+const PASSWORD_TEXT = "Como você ainda não definiu sua senha pessoal de acesso ao EstudoTOP Simulados, clique no botão abaixo para criá-la.";
+const AFTER_PASSWORD_TEXT = "Depois de definir sua senha, entre na plataforma e acesse sua Jornada no menu “Minhas Jornadas”.";
+const APPROVED_TEXT = "Seu cadastro no EstudoTOP Simulados foi aprovado.";
+const NOTICE_TEXT = "Você receberá um aviso por e-mail quando um novo Simulado for liberado.";
+const HELP_TEXT = "Se você não reconhece esta matrícula ou precisa de ajuda, responda a este e-mail para falar com nossa equipe.";
+
+/** Títulos como "Jornada PCMG" não repetem a palavra na frase. */
+const jornadaPrefix = (title: string) => (/^jornada\b/i.test(title.trim()) ? "" : "Jornada ");
+
+function enrollmentDetails(props: EnrollmentEmailProps): Array<[string, string]> {
+  const next = props.schedule.find((item) => item.status !== "completed");
+  const label = next && next === props.schedule[0] ? "Primeiro Simulado" : "Próximo Simulado";
+  const details: Array<[string, string]> = [
+    ["Jornada", props.jornadaTitle],
+    ["Início", formatDate(props.startedAt)],
+    ["Acesso até", formatDate(props.expiresAt)],
+    ["Quantidade de Simulados", String(props.totalSimulados)],
+  ];
+  if (next) details.push([label, `${next.title} — ${next.status === "locked" ? `previsto para ${formatDate(next.scheduledReleaseAt)}` : "já disponível"}`]);
+  else if (!props.schedule.length) details.push(["Simulados", "nenhum disponível no momento"]);
+  if (props.examDate) details.push(["Data da prova", formatDate(props.examDate)]);
+  return details;
+}
+
+function enrollmentSchedule(schedule: ScheduleItem[]): string {
+  if (!schedule.length) return "";
+  const cell = "padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top;";
+  const rows = schedule.map((item) => `
+      <tr>
+        <td style="${cell}color:#0f172a;">${item.order}. ${escapeHtml(item.title)}</td>
+        <td style="${cell}color:#475569;white-space:nowrap;">${formatDate(item.scheduledReleaseAt)}</td>
+        <td style="${cell}font-weight:700;color:${item.status === "locked" ? "#64748b" : "#ea580c"};">${item.status === "locked" ? "Programado" : statusLabel(item.status)}</td>
+      </tr>`).join("");
   return `
-    <p style="margin:0 0 18px;font-size:16px;line-height:1.65;">Olá, <strong>${escapeHtml(params.studentName)}</strong>!</p>
-    ${intro}
-
-    <div style="margin:22px 0;padding:22px;border-radius:18px;background:#0f172a;color:#fff;text-align:center;">
-      <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.16em;color:#fb923c;font-weight:800;">Sua Jornada</div>
-      <p style="margin:10px 0 0;font-size:21px;line-height:1.4;font-weight:900;">${escapeHtml(params.jornadaTitle)}</p>
-    </div>
-
-    <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">
-      Essa Jornada foi organizada para conduzir sua preparação de forma progressiva. Ao longo do cronograma, novos simulados serão liberados para que você acompanhe seu desempenho, identifique pontos de melhoria e evolua com consistência até a prova.
-    </p>
-
-    ${firstSimulado}
-
-    <h2 style="font-size:18px;margin:26px 0 12px;color:#0f172a;">Dados da sua Jornada</h2>
-    <div style="display:grid;gap:10px;margin:0 0 20px;">
-      <div style="padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Início:</strong> ${formatDate(params.startedAt)}</div>
-      <div style="padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Acesso disponível até:</strong> ${formatDate(params.expiresAt)}</div>
-      <div style="padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Total de simulados:</strong> ${params.totalSimulados}</div>
-      ${params.firstSimuladoTitle ? `<div style="padding:14px;border-radius:14px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Primeiro simulado:</strong> ${escapeHtml(params.firstSimuladoTitle)}</div>` : ""}
-    </div>
-
-    <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">
-      Os próximos simulados serão disponibilizados progressivamente, conforme o cronograma da Jornada. Sempre que um novo simulado for liberado posteriormente, você receberá um aviso.
-    </p>
-
-    ${scheduleTable(params.schedule)}
-
-    <div style="margin-top:28px;text-align:center;">
-      <a href="${ctaUrl}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:800;border-radius:14px;padding:15px 22px;">${ctaLabel}</a>
-    </div>
-
-    <p style="margin:24px 0 0;font-size:14px;line-height:1.7;color:#64748b;">
-      Se você não reconhece esta matrícula ou precisa de ajuda, responda a este e-mail para falar com nossa equipe.
-    </p>
-    <p style="margin:20px 0 0;font-size:15px;line-height:1.7;color:#334155;">
-      Bons estudos e uma excelente Jornada!<br /><strong style="color:#0f172a;">Equipe EstudoTOP</strong>
-    </p>
-  `;
+    <h2 style="font-size:17px;margin:26px 0 12px;color:#0f172a;">Cronograma da sua Jornada</h2>
+    <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;border:1px solid #e2e8f0;font-size:12px;line-height:1.5;">
+      <tr style="background:#f8fafc;color:#475569;"><th style="${cell}">Simulado</th><th style="${cell}">Data</th><th style="${cell}">Situação</th></tr>${rows}
+    </table>`;
 }
 
-export function approvedStudentJornadaConsolidatedTemplate(params: ConsolidatedEnrollmentParams): string {
+function enrollmentTemplate(props: EnrollmentEmailProps, needsPassword: boolean): string {
+  const paragraph = (content: string) => `<p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#334155;">${content}</p>`;
+  const strong = (value: string) => `<strong style="color:#0f172a;">${escapeHtml(value)}</strong>`;
+  const rows = enrollmentDetails(props).map(([label, value]) => `<p style="margin:0 0 8px;font-size:15px;line-height:1.6;color:#334155;">${strong(`${label}:`)} ${escapeHtml(value)}</p>`).join("");
   return shell(
-    "Sua nova Jornada já começou",
-    "Você foi matriculado em uma nova Jornada e seu primeiro simulado já está liberado.",
-    consolidatedJourneyBody(
-      params,
-      `<p style="margin:0 0 20px;font-size:15px;line-height:1.7;color:#334155;">Você acaba de ser matriculado em uma nova Jornada.</p>`,
-      params.firstSimuladoUrl || params.jornadaUrl,
-      params.firstSimuladoUrl ? "Acessar primeiro simulado" : "Acessar minha Jornada",
-    ),
+    "Sua matrícula está confirmada!",
+    `Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
+    `
+    ${paragraph(`Olá, ${strong(props.studentName)}!`)}
+    ${props.accountApproved ? paragraph(APPROVED_TEXT) : ""}
+    ${paragraph(`Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${strong(props.jornadaTitle)}.`)}
+    ${props.purchasedProduct ? paragraph(`Sua matrícula corresponde à compra de ${strong(props.purchasedProduct)}, realizada pela Hotmart. O acesso aos Simulados acontece pelo EstudoTOP Simulados.`) : ""}
+    <div style="margin:0 0 22px;padding:20px 20px 12px;border-radius:18px;background:#fff7ed;border:1px solid #fed7aa;">
+      ${rows}
+    </div>
+    ${needsPassword
+      ? paragraph(PASSWORD_TEXT)
+      : `${paragraph(LOGIN_TEXT)}<ol style="margin:0 0 22px;padding-left:22px;font-size:15px;line-height:1.8;color:#334155;">${LOGIN_STEPS.map((step) => `<li>${step}</li>`).join("")}</ol>`}
+    <div style="text-align:center;">
+      <a href="${props.ctaUrl}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:800;border-radius:14px;padding:15px 22px;">${needsPassword ? "DEFINIR MINHA SENHA" : "ACESSAR ESTUDOTOP SIMULADOS"}</a>
+    </div>
+    ${needsPassword
+      ? `<p style="margin:22px 0 0;font-size:15px;line-height:1.7;color:#334155;">${AFTER_PASSWORD_TEXT}</p>
+    <p style="margin:14px 0 0;font-size:13px;line-height:1.6;color:#64748b;">Por segurança, este link vale ${props.linkValidity} e só pode ser usado uma vez. Se ele expirar, <strong>sua matrícula continua confirmada</strong>: na <a href="${props.loginUrl}" style="color:#ea580c;">tela de login</a>, utilize a opção “Esqueci minha senha” com este mesmo e-mail para receber um novo link.</p>`
+      : `<p style="margin:22px 0 0;font-size:13px;line-height:1.6;color:#64748b;">${RECOVERY_TEXT}</p>`}
+    ${enrollmentSchedule(props.schedule)}
+    ${props.schedule.some((item) => item.status === "locked") ? `<p style="margin:14px 0 0;font-size:14px;line-height:1.7;color:#334155;">${RELEASE_MODE_TEXT[props.releaseMode]} ${NOTICE_TEXT}</p>` : ""}
+    <p style="margin:22px 0 0;font-size:13px;line-height:1.6;color:#64748b;">${HELP_TEXT}</p>
+    <p style="margin:26px 0 0;font-size:15px;line-height:1.7;color:#334155;">Bons estudos!<br /><strong style="color:#0f172a;">Professor Pablo Leonardo</strong><br />EstudoTOP Simulados — Tecnologia a favor da sua aprovação.</p>
+    `,
   );
 }
 
-export function pendingStudentJornadaConsolidatedTemplate(params: ConsolidatedApprovalParams): string {
-  const firstAccessIntro = `
-    <p style="margin:0 0 18px;font-size:15px;line-height:1.7;color:#334155;">
-      Temos uma ótima notícia: seu cadastro no <strong style="color:#0f172a;">EstudoTOP Simulados foi aprovado</strong> e seu acesso à plataforma já está liberado.
-    </p>
-    <div style="margin:22px 0;padding:20px;border-radius:18px;background:#eff6ff;border:1px solid #bfdbfe;">
-      <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:#1d4ed8;font-weight:800;">Primeiro acesso</div>
-      <p style="margin:9px 0 0;font-size:14px;line-height:1.7;color:#334155;">
-        Para acessar a plataforma pela primeira vez, crie sua senha pessoal pelo botão abaixo. O link é individual, seguro e válido por <strong>${params.firstAccessExpiresInHours} horas</strong>.
-      </p>
-    </div>`;
-
-  return shell(
-    "Seu acesso ao EstudoTOP foi liberado",
-    "Seu cadastro foi aprovado, sua Jornada já está disponível e o primeiro simulado foi liberado.",
-    consolidatedJourneyBody(
-      params,
-      firstAccessIntro,
-      params.firstAccessUrl,
-      "Criar minha senha e começar",
-    ) + `
-      <p style="margin:20px 0 0;font-size:12px;line-height:1.6;color:#64748b;word-break:break-all;">
-        Se o botão não funcionar, copie e cole este endereço no navegador:<br />${escapeHtml(params.firstAccessUrl)}
-      </p>`,
-  );
+function enrollmentPlainText(props: EnrollmentEmailProps, needsPassword: boolean): string {
+  const blocks = [
+    "Sua matrícula está confirmada!",
+    `Olá, ${props.studentName}!`,
+    props.accountApproved ? APPROVED_TEXT : "",
+    `Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
+    props.purchasedProduct ? `Sua matrícula corresponde à compra de ${props.purchasedProduct}, realizada pela Hotmart. O acesso aos Simulados acontece pelo EstudoTOP Simulados.` : "",
+    enrollmentDetails(props).map(([label, value]) => `${label}: ${value}`).join("\n"),
+    needsPassword
+      ? PASSWORD_TEXT.replace("no botão", "no link")
+      : `${LOGIN_TEXT}\n\n${LOGIN_STEPS.map((step, index) => `${index + 1}. ${step.replace("botão", "link")}`).join("\n")}`,
+    `${needsPassword ? "DEFINIR MINHA SENHA" : "ACESSAR ESTUDOTOP SIMULADOS"}: ${props.ctaUrl}`,
+    needsPassword
+      ? `${AFTER_PASSWORD_TEXT}\n\nPor segurança, este link vale ${props.linkValidity} e só pode ser usado uma vez. Se ele expirar, sua matrícula continua confirmada: na tela de login (${props.loginUrl}), utilize a opção “Esqueci minha senha” com este mesmo e-mail para receber um novo link.`
+      : RECOVERY_TEXT,
+    props.schedule.length ? `Cronograma da sua Jornada:\n${props.schedule.map((item) => `${item.order}. ${item.title} — ${formatDate(item.scheduledReleaseAt)} — ${item.status === "locked" ? "Programado" : statusLabel(item.status)}`).join("\n")}` : "",
+    props.schedule.some((item) => item.status === "locked") ? `${RELEASE_MODE_TEXT[props.releaseMode]} ${NOTICE_TEXT}` : "",
+    HELP_TEXT,
+    "Bons estudos!\nProfessor Pablo Leonardo\nEstudoTOP Simulados — Tecnologia a favor da sua aprovação.",
+  ];
+  return blocks.filter(Boolean).join("\n\n");
 }
 
-export function approvedStudentJornadaConsolidatedPlainText(params: ConsolidatedEnrollmentParams): string {
-  return `Olá, ${params.studentName}!
-
-Você acaba de ser matriculado na Jornada:
-
-${params.jornadaTitle}
-
-Essa Jornada foi organizada para conduzir sua preparação de forma progressiva.
-
-${params.firstSimuladoTitle ? `Seu primeiro simulado já está disponível:\n${params.firstSimuladoTitle}\nSimulado 1 de ${params.totalSimulados}` : "Ainda não há simulados disponíveis nesta Jornada."}
-
-Dados da sua Jornada:
-- Início: ${formatDate(params.startedAt)}
-- Acesso disponível até: ${formatDate(params.expiresAt)}
-- Total de simulados: ${params.totalSimulados}
-${params.firstSimuladoTitle ? `- Primeiro simulado: ${params.firstSimuladoTitle}` : ""}
-
-Os próximos simulados serão disponibilizados progressivamente. Sempre que um novo simulado for liberado posteriormente, você receberá um aviso.
-
-Acesse em: ${params.firstSimuladoUrl || params.jornadaUrl}
-
-Se você não reconhece esta matrícula ou precisa de ajuda, responda a este e-mail.
-
-Bons estudos e uma excelente Jornada!
-Equipe EstudoTOP`;
+/** Confirmação de matrícula para quem já tem senha própria. */
+export function approvedStudentJornadaConsolidatedTemplate(props: EnrollmentEmailProps): string {
+  return enrollmentTemplate(props, false);
 }
 
-export function pendingStudentJornadaConsolidatedPlainText(params: ConsolidatedApprovalParams): string {
-  return `Olá, ${params.studentName}!
+/** Confirmação de matrícula para quem ainda precisa definir a primeira senha. */
+export function pendingStudentJornadaConsolidatedTemplate(props: EnrollmentEmailProps): string {
+  return enrollmentTemplate(props, true);
+}
 
-Temos uma ótima notícia: seu cadastro no EstudoTOP Simulados foi aprovado e seu acesso à plataforma já está liberado.
+export function approvedStudentJornadaConsolidatedPlainText(props: EnrollmentEmailProps): string {
+  return enrollmentPlainText(props, false);
+}
 
-Você também foi matriculado na Jornada:
-
-${params.jornadaTitle}
-
-${params.firstSimuladoTitle ? `Seu primeiro simulado já está disponível:\n${params.firstSimuladoTitle}\nSimulado 1 de ${params.totalSimulados}` : "Ainda não há simulados disponíveis nesta Jornada."}
-
-Dados da sua Jornada:
-- Início: ${formatDate(params.startedAt)}
-- Acesso disponível até: ${formatDate(params.expiresAt)}
-- Total de simulados: ${params.totalSimulados}
-${params.firstSimuladoTitle ? `- Primeiro simulado: ${params.firstSimuladoTitle}` : ""}
-
-Primeiro acesso:
-Crie sua senha pessoal pelo link individual abaixo. Ele é válido por ${params.firstAccessExpiresInHours} horas.
-
-${params.firstAccessUrl}
-
-Os próximos simulados serão disponibilizados progressivamente. Sempre que um novo simulado for liberado posteriormente, você receberá um aviso.
-
-Se você não reconhece este cadastro ou precisa de ajuda, responda a este e-mail.
-
-Bons estudos e seja muito bem-vindo(a) ao EstudoTOP Simulados!
-Equipe EstudoTOP`;
+export function pendingStudentJornadaConsolidatedPlainText(props: EnrollmentEmailProps): string {
+  return enrollmentPlainText(props, true);
 }
 
 export function simuladoReleasedTemplate(params: ReleasedParams): string {

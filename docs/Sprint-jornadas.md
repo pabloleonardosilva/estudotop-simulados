@@ -1022,3 +1022,12 @@ Só comunicação; nenhuma regra de liberação, cronograma, tentativa, resultad
 ## 28/12/2026 - Feedback usa a Ajuda da Coruja efetiva da tentativa
 
 O resultado do aluno passou a ler a disponibilidade da Coruja no `settings_snapshot` da tentativa, que já congela o padrão da Jornada ou a exceção do vínculo. Antes consultava somente o Simulado. Precedência e configurações não mudaram; sem migration. Detalhes: `docs/Sprint-resultados.md`, 28/12/2026.
+
+## 01/01/2027 — Matrícula, rematrícula e e-mail de confirmação (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- **E-mail único:** `Matrícula confirmada — [Jornada]`, com dados reais da matrícula, para Admin, Hotmart, reprocessamento e reenvio. Sem senha própria, leva o link para criá-la; com senha, orienta o login. Os avisos posteriores de liberação de Simulados não mudaram.
+- **Rematrícula:** matrícula cancelada com tentativas pode ser reativada. Itens com tentativas e seus resultados permanecem; os demais seguem o novo calendário.
+- **Falhas:** matrícula sem cronograma é desfeita e o Admin recebe mensagem clara.
+- **Conta bloqueada:** a matrícula é criada, mas a conta continua bloqueada e nenhum e-mail é enviado. O reenvio responde 409 para conta restrita ou matrícula não ativa.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.

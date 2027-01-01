@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { requireAdmin } from "@/lib/server/authGuard";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
-import { logAdminAction } from "@/app/lib/server/auditLogger";
+import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
 import { recordHotmartHistory } from "@/app/lib/server/hotmart/history";
-import { reprocessHotmartTransaction } from "@/app/lib/server/hotmart/processor";
+import { checked, HOTMART_ACCOUNT_RESTRICTED, reprocessHotmartTransaction } from "@/app/lib/server/hotmart/processor";
+import { sendHotmartTransactionEmail } from "@/app/lib/server/hotmart/email";
 
 type Action = "reprocess" | "extend_jornada" | "keep_separate" | "admin_cancel" | "admin_reactivate" | "grant_manual" | "add_days";
 
@@ -18,7 +19,16 @@ function extensionErrorMessage(error: { code?: string; message?: string }) {
   return "Não foi possível estender a matrícula.";
 }
 
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    return await applyTransactionAction(request, context);
+  } catch (error) {
+    void logSystemError({ source: "api.admin.hotmart.transaction_actions", error, request });
+    return NextResponse.json({ ok: false, message: "Não foi possível concluir a ação. Nada foi confirmado; atualize a página e tente novamente." }, { status: 500 });
+  }
+}
+
+async function applyTransactionAction(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const admin = await requireAdmin(request);
   if (admin instanceof NextResponse) return admin;
   const { id } = await params;
@@ -30,9 +40,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const supabase = createSupabaseAdminClient();
   if (action === "reprocess") {
     try {
+      const loadState = () => checked(supabase.from("hotmart_transactions").select("processing_status,processing_error_code,processing_error_message").eq("id", id).maybeSingle());
+      const previous = await loadState();
       const status = await reprocessHotmartTransaction(supabase, id);
       await recordHotmartHistory(supabase, { action: "transaction_reprocessed", actorType: "admin", actorId: admin.id, transactionId: id, metadata: { processing_status: status } });
-      return NextResponse.json({ ok: true, message: status === "processed" ? "Transação reprocessada com sucesso." : `Reprocessamento concluído com estado ${status}.`, processing_status: status });
+      // Só a concessão feita agora, ou a que esperava a conta ser regularizada, envia a confirmação.
+      const granted = status === "processed" && (previous?.processing_status !== "processed" || previous.processing_error_code === HOTMART_ACCOUNT_RESTRICTED.errorCode);
+      if (granted) after(async () => { await sendHotmartTransactionEmail(supabase, id, false); });
+      const detail = (await loadState())?.processing_error_message;
+      const message = detail && !(status === "processed" && previous?.processing_status === "processed")
+        ? `Reprocessamento concluído. ${detail}`
+        : status === "processed" ? "Transação reprocessada com sucesso." : `Reprocessamento concluído com estado ${status}.`;
+      return NextResponse.json({ ok: true, message, processing_status: status });
     } catch {
       return NextResponse.json({ ok: false, message: "Não foi possível registrar ou concluir o reprocessamento." }, { status: 500 });
     }
@@ -64,27 +83,27 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!previous) return NextResponse.json({ ok: false, message: "Matrícula não encontrada." }, { status: 404 });
     const next = new Date(`${previous}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + days);
     const nextDate = next.toISOString().slice(0, 10);
-    await supabase.from("student_jornadas").update({ expires_at: nextDate }).eq("id", link.student_jornada_id);
-    await supabase.from("hotmart_access_links").update({ access_expires_at: next.toISOString() }).eq("id", link.id);
+    await checked(supabase.from("student_jornadas").update({ expires_at: nextDate }).eq("id", link.student_jornada_id));
+    await checked(supabase.from("hotmart_access_links").update({ access_expires_at: next.toISOString() }).eq("id", link.id));
     await recordHotmartHistory(supabase, { action: "admin_days_added", actorType: "admin", actorId: admin.id, studentId: link.student_id, transactionId: id, accessLinkId: link.id, previousData: { expires_at: previous }, newData: { expires_at: nextDate }, metadata: { days, reason } });
     return NextResponse.json({ ok: true, message: `${days} dia(s) adicionados à matrícula.` });
   }
 
   const now = new Date().toISOString();
   if (action === "admin_cancel") {
-    if (link.student_jornada_id) await supabase.from("student_jornadas").update({ status: "cancelled", commercial_block_reason: "admin_cancelled", commercial_blocked_at: now }).eq("id", link.student_jornada_id);
-    if (link.event_participant_id) await supabase.from("simulado_event_participants").update({ access_status: "cancelled", commercial_block_reason: "admin_cancelled", commercial_blocked_at: now }).eq("id", link.event_participant_id);
-    await supabase.from("hotmart_access_links").update({ access_state: "cancelled", block_reason: "admin_cancelled", blocked_at: now }).eq("id", link.id);
+    if (link.student_jornada_id) await checked(supabase.from("student_jornadas").update({ status: "cancelled", commercial_block_reason: "admin_cancelled", commercial_blocked_at: now }).eq("id", link.student_jornada_id));
+    if (link.event_participant_id) await checked(supabase.from("simulado_event_participants").update({ access_status: "cancelled", commercial_block_reason: "admin_cancelled", commercial_blocked_at: now }).eq("id", link.event_participant_id));
+    await checked(supabase.from("hotmart_access_links").update({ access_state: "cancelled", block_reason: "admin_cancelled", blocked_at: now }).eq("id", link.id));
   } else if (action === "admin_reactivate") {
     if (link.block_reason !== "admin_cancelled") return NextResponse.json({ ok: false, message: "Somente cancelamento administrativo pode ser reativado como Hotmart." }, { status: 409 });
-    if (link.student_jornada_id) await supabase.from("student_jornadas").update({ status: "active", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.student_jornada_id);
-    if (link.event_participant_id) await supabase.from("simulado_event_participants").update({ access_status: "active", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.event_participant_id);
-    await supabase.from("hotmart_access_links").update({ access_state: "active", block_reason: null, blocked_at: null }).eq("id", link.id);
+    if (link.student_jornada_id) await checked(supabase.from("student_jornadas").update({ status: "active", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.student_jornada_id));
+    if (link.event_participant_id) await checked(supabase.from("simulado_event_participants").update({ access_status: "active", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.event_participant_id));
+    await checked(supabase.from("hotmart_access_links").update({ access_state: "active", block_reason: null, blocked_at: null }).eq("id", link.id));
   } else if (action === "grant_manual") {
     if (!link.block_reason?.startsWith("hotmart_")) return NextResponse.json({ ok: false, message: "A conversão manual exige bloqueio financeiro Hotmart." }, { status: 409 });
-    if (link.student_jornada_id) await supabase.from("student_jornadas").update({ status: "active", access_origin: "manual", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.student_jornada_id);
-    if (link.event_participant_id) await supabase.from("simulado_event_participants").update({ access_status: "active", access_origin: "manual", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.event_participant_id);
-    await supabase.from("hotmart_access_links").update({ access_state: "active", current_origin: "manual", block_reason: null, blocked_at: null }).eq("id", link.id);
+    if (link.student_jornada_id) await checked(supabase.from("student_jornadas").update({ status: "active", access_origin: "manual", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.student_jornada_id));
+    if (link.event_participant_id) await checked(supabase.from("simulado_event_participants").update({ access_status: "active", access_origin: "manual", commercial_block_reason: null, commercial_blocked_at: null }).eq("id", link.event_participant_id));
+    await checked(supabase.from("hotmart_access_links").update({ access_state: "active", current_origin: "manual", block_reason: null, blocked_at: null }).eq("id", link.id));
   }
   await recordHotmartHistory(supabase, { action, actorType: "admin", actorId: admin.id, studentId: link.student_id, transactionId: id, accessLinkId: link.id, metadata: { reason } });
   void logAdminAction({ adminUserId: admin.id, action: `admin.hotmart.${action}`, entityType: "hotmart_transaction", entityId: id, request, metadata: { reason } });

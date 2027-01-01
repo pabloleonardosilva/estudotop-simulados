@@ -8,6 +8,15 @@
 - Jornada + Simulado, Evento de Simulado e integração Hotmart (concessão, idempotência, reversão) homologados em produção. Nova política Git: `main` é branch padrão; branch/worktree separada é exceção de alto risco (`docs/01-POLITICA-GIT.md`, Seção 7.1).
 - Resumo consolidado completo: `docs/status-atual.md`, entrada "Fechamento técnico e homologação de produção — setembro/2026".
 
+## Integridade cadastral e concessão de acessos (01/01/2027; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- **Concessão Hotmart:** `app/lib/server/hotmart/processor.ts` — `evaluateHotmartPurchaseStanding` (situação da compra), `loadHotmartPurchaseStanding`, `checked` (gravação conferida), `processHotmartEvent` e `reprocessHotmartTransaction`.
+- **Webhook:** `app/api/webhooks/hotmart/route.ts` — reserva, conclusão e retomada da notificação.
+- **E-mail da compra:** `app/lib/server/hotmart/email.ts` — confere compra, acesso e conta antes de enviar.
+- **E-mail de matrícula:** `lib/server/jornadaEnrollment.ts` — `buildJornadaEnrollmentEmail`, `loadJornadaEnrollmentEmail` e `isAccountRestricted`; modelos em `app/lib/email/jornadaEmailTemplates.ts`.
+- **Link de primeira senha:** `getFirstAccessLink` em `lib/server/eventEnrollment.ts`, compartilhado entre Eventos e Jornadas.
+- **Teste:** `tests/cadastro-concessao-acessos.spec.ts`. Regras: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
 ## Filtros compartilhados e seleção de questões do Simulado (30/12/2026; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
 
 - **Controles de filtro (Banco, Revisar e Simulado):** `app/components/questions/QuestionFilterControls.tsx` (`QuestionSearchField`, `SimpleSelectDropdown`, `SubjectFilterDropdown`, `TopicFilterDropdown`, `BoardFilterDropdown`, `OrgaoFilterDropdown`, `YearFilterDropdown`, `DifficultyFilterDropdown`, `MissingTopicsFilter`, `SelectedFilterTags`). Substitui as versões locais citadas em seções anteriores.

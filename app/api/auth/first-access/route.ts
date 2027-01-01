@@ -7,7 +7,7 @@ import { passwordPolicyError } from "@/lib/auth/passwordPolicy";
 import { getPasswordPolicyContext } from "@/lib/server/passwordPolicyContext";
 import { releaseStudentAfterPassword } from "@/lib/server/passwordActivation";
 import { logPasswordActivity } from "@/app/lib/server/studentActivityLog";
-import { EVENT_FIRST_ACCESS_SOURCE, sendDeferredEnrollmentConfirmation } from "@/lib/server/eventEnrollment";
+import { EVENT_FIRST_ACCESS_SOURCE, JORNADA_FIRST_ACCESS_SOURCE, sendDeferredEnrollmentConfirmation } from "@/lib/server/eventEnrollment";
 
 type FirstAccessPayload = {
   token?: string;
@@ -145,9 +145,9 @@ export async function POST(request: Request) {
       pendingAuthorized = student.status === "pending" && confirmation.metadata?.source === "hotmart";
       if (student.status !== "active" && !pendingAuthorized) return refuseAccount("account_restricted");
     }
-    // O link da inscrição serve só para a primeira senha: se ela já foi definida por outro
+    // O link da inscrição ou da matrícula serve só para a primeira senha: se ela já foi definida por outro
     // caminho, ele não pode trocá-la.
-    if (confirmation.metadata?.source === EVENT_FIRST_ACCESS_SOURCE) {
+    if ([EVENT_FIRST_ACCESS_SOURCE, JORNADA_FIRST_ACCESS_SOURCE].includes(confirmation.metadata?.source)) {
       const { data: profile, error: profileError } = await supabase.from("profiles").select("must_change_password").eq("id", confirmation.user_id).maybeSingle();
       if (profileError || !profile) return refuseAccount("lookup_failed");
       if (!profile.must_change_password) return refuseAccount("password_already_set");

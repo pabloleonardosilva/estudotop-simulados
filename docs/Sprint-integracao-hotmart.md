@@ -299,3 +299,14 @@ O link de primeiro acesso da compra ativa conta pendente, mas não reativa conta
 - Conversão de inscrição manual em Hotmart, Jornadas e avisos de compra pendente mantêm os e-mails anteriores.
 - Na inserção de compradores históricos pelo Admin, a opção de enviar e-mail continua desmarcada por padrão. Sem ela, a inscrição é criada sem confirmação. Exceção aprovada pelo proprietário em 01/01/2027, para não haver envio retroativo em massa.
 - Pedidos públicos na página do Evento não invalidam o link de primeiro acesso da compra.
+
+## 01/01/2027 — Concessão segura e retomada de falhas (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- **Identidade:** comprador localizado por igualdade do e-mail normalizado; divergência com a conta vinculada vira pendência.
+- **Situação financeira:** calculada pela data das notificações em `hotmart_webhook_events`. Só compra aprovada concede, inclusive no reprocessamento e fora de ordem.
+- **Webhook:** falha responde 500 e é retomada no reenvio; notificação em processamento responde 503; concluída responde 200 (`duplicate`).
+- **Pendências novas em `processing_error_code`:** `IDENTITY_REQUIRES_REVIEW`, `PURCHASE_NOT_APPROVED`, `FINANCIAL_STATE_REQUIRES_REVIEW`, `ACCOUNT_RESTRICTED` e `ACCOUNT_NOT_ELIGIBLE`, com rótulo no painel.
+- **E-mails:** "Recebemos sua compra" só para compra aprovada com liberação pendente. Jornada usa o modelo padrão de matrícula, o que substitui a regra de mais cedo nesta data, pela qual Jornadas mantinham o e-mail anterior. O reprocessamento que concede confirma uma vez; a importação com e-mail desmarcado continua sem envio.
+- **Dependência:** `hotmart_webhook_events` e `hotmart_history` passam a sustentar essas decisões; seus registros não devem ser apagados.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.

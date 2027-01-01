@@ -163,7 +163,9 @@ export type EnsureStudentRecordInput = {
   email: string;
   fullName: string | null;
   /** Evento cujo ingresso originou a concessão da condição de aluno (registrado em students.origin_event_id). */
-  eventId: string;
+  eventId?: string;
+  /** Origem do cadastro de aluno; sem ela, vale o ingresso por Evento. */
+  origin?: string;
 };
 
 export type EnsureStudentRecordResult =
@@ -181,7 +183,8 @@ export type EnsureStudentRecordResult =
  * ponta (Auth + Profile) — só falta a representação em `students`. O
  * chamador é responsável por autenticar o usuário e decidir se o papel
  * atual é elegível para ganhar a condição de aluno (ex.: só "professor"
- * nesta Sprint) antes de invocar esta função.
+ * nesta Sprint) antes de invocar esta função. Exceção: a compra Hotmart
+ * aprovada, em que a identidade é a dona do e-mail exato da compra.
  *
  * Idempotente: se `students` já existir para este UUID, não altera nada e
  * retorna sucesso. Concorrência: uma corrida entre duas chamadas resulta
@@ -209,10 +212,11 @@ export async function ensureStudentRecordForExistingIdentity(
     email: input.email,
     status: "active",
     origin: "Evento de Simulado",
-    origin_event_id: input.eventId,
+    origin_event_id: input.eventId ?? null,
     origin_registered_at: now,
     approved_at: now,
     email_confirmed_at: now,
+    ...(input.origin ? { origin: input.origin } : {}),
   });
 
   if (insertError) {

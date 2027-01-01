@@ -1,5 +1,14 @@
 # Sprint Cadastro de Alunos — Central de Tentativas Incompletas
 
+## 01/01/2027 — Identidade na compra e primeira senha pela Jornada (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- Uma compra só alcança a conta com exatamente o mesmo e-mail normalizado.
+- Professor ativo que compra ganha o cadastro de aluno na mesma identidade; papel, senha e permissões não mudam.
+- Aluno sem senha própria matriculado em Jornada pelo Admin recebe link de primeira senha de 72 horas (`metadata.source = jornada_enrollment`). O link não invalida outros e deixa de servir quando a senha é definida por qualquer caminho.
+- Compra não reativa nem desbloqueia conta. Ao matricular, o Admin continua reativando conta inativa e aprovando conta pendente.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
 ## 01/01/2027 — Inscrição em Evento não depende mais de senha nem de login (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
 
 - O cadastro de aluno novo por Evento não mudou. O e-mail de confirmação da inscrição sai depois que a senha é definida.

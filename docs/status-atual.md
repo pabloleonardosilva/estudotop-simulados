@@ -1,5 +1,14 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 01/01/2027 — Integridade cadastral e concessão de acessos, Etapa 1 (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- **Entrega:** corrigidos 10 dos 14 problemas da auditoria: identidade exata do comprador, compra não aprovada sem acesso, retomada de notificações que falharam, rematrícula com histórico, contas restritas sem anúncio de acesso, professor comprador e e-mail único de matrícula em Jornada.
+- **Reservado para a Etapa 2:** reembolso com mais de uma origem de acesso, nova compra após vencimento ou reembolso, parcelas e precedência da decisão do Admin.
+- **Prazo a observar:** matrículas possivelmente afetadas pela questão das parcelas vencem em 14/01/2027 e 18/01/2027.
+- **Banco:** nenhuma migration e nenhum dado real alterado.
+
+Regras, testes, limitações e roteiro de homologação: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
 ## 31/12/2026 — Primeiro acesso, inscrição em Eventos e recuperação de senha (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
 
 - **Causas:** (1) `/primeiro-acesso` lia o token em `window.location` durante a navegação interna, quando o endereço ainda era o do Evento, e enviava o token do Evento; (2) a recuperação de senha exigia `students.approved_at`, que contas criadas por compra Hotmart nunca recebem.

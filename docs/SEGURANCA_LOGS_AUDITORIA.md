@@ -125,6 +125,17 @@ Token, link, senha e e-mail nunca são gravados.
 
 `event_join_confirmation_rejected` passou a ser gravado depois da resposta com `after()`; antes, o encerramento da função podia descartar o registro.
 
+## Concessão de acessos (2027-01-01)
+
+Publicação autorizada em 01/01/2027; homologação do proprietário pendente.
+
+- `hotmart_history`: `grant_withheld_financial_state` (concessão retida, com a situação apurada) e `student_identity_extended` (professor que passou a ter cadastro de aluno).
+- `hotmart_webhook_events.processing_status`: `processing` durante a execução e `failed` em falha; `processed_at` marca o início da execução enquanto ela não termina.
+- `system_error_logs`: `hotmart.transaction_email` (falha ao conferir o destinatário) e `jornada_assign_student_undo`, crítico, quando a matrícula incompleta não pôde ser desfeita.
+- Nenhum registro guarda token, link ou senha.
+
+Consulta das pendências: painel Hotmart, pelo motivo exibido em cada transação. Ver `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
 ## Eventos deliberadamente não instrumentados
 
 - Cada resposta, clique, filtro ou navegação de interface.

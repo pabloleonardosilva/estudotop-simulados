@@ -10,12 +10,12 @@ import {
 } from "@/app/lib/email/jornadaEmailTemplates";
 import { logActivity } from "@/lib/logging/activity-log";
 import { logSystemError } from "@/lib/logging/error-log";
-import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
 import { calcReleaseSchedule, isReleaseWindowClosed } from "@/app/admin/jornadas/utils";
-import { addHours, generateSecureToken, hashEmailActionToken } from "@/lib/security/registrationTokens";
+import { getFirstAccessLink, JORNADA_FIRST_ACCESS_SOURCE } from "@/lib/server/eventEnrollment";
+import { isAccountRestricted, loadJornadaEnrollmentEmail } from "@/lib/server/jornadaEnrollment";
 import { validateStudentAccountIntegrity } from "@/lib/server/studentAccountService";
 
-const FIRST_ACCESS_EXPIRATION_HOURS = 72;
+const RESTRICTED_ACCOUNT_MESSAGE = "A conta do aluno não está ativa: ele ainda não consegue entrar e nenhum e-mail foi enviado. Regularize a conta e reenvie o e-mail da Jornada.";
 
 function toDateString(d: Date): string {
   return d.toISOString().slice(0, 10);
@@ -27,10 +27,17 @@ function addDays(date: Date, days: number): Date {
   return result;
 }
 
-function getLinkedSimuladoTitle(value: unknown): string | null {
-  if (!value || typeof value !== "object") return null;
-  const title = (value as { title?: unknown }).title;
-  return typeof title === "string" && title.trim() ? title : null;
+/** Registra o detalhe técnico e devolve ao Admin uma mensagem sem dados internos do banco. */
+async function failedResponse(request: Request, error: unknown, message: string, safeDetails: Record<string, unknown>, status = 500) {
+  await logSystemError({
+    request,
+    source: "jornada_assign_student_api",
+    actorType: "admin",
+    errorMessage: (error as { message?: string } | null)?.message || message,
+    safeDetails,
+    severity: "error",
+  });
+  return NextResponse.json({ ok: false, message }, { status });
 }
 
 export async function GET(
@@ -72,9 +79,9 @@ export async function GET(
     }));
 
     return NextResponse.json({ ok: true, students: enriched, message: "" });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
-      { ok: false, message: error instanceof Error ? error.message : "Erro ao listar alunos." },
+      { ok: false, message: "Não foi possível listar os alunos da Jornada." },
       { status: 500 },
     );
   }
@@ -116,12 +123,14 @@ export async function POST(
       );
     }
 
-    const { data: existingEnroll } = await supabase
+    const { data: existingEnroll, error: existingError } = await supabase
       .from("student_jornadas")
       .select("id, status")
       .eq("student_id", studentId)
       .eq("jornada_id", jornadaId)
       .maybeSingle();
+
+    if (existingError) return failedResponse(request, existingError, "Não foi possível conferir a matrícula do aluno. Tente novamente.", { studentId, jornadaId });
 
     if (existingEnroll && existingEnroll.status !== "cancelled") {
       return NextResponse.json(
@@ -154,15 +163,12 @@ export async function POST(
 
     const { data: jornadaSimulados, error: jsErr } = await supabase
       .from("jornada_simulados")
-      .select("id, simulado_id, order_number, simulados:simulado_id(id, title)")
+      .select("id, simulado_id, order_number")
       .eq("jornada_id", jornadaId)
       .order("order_number", { ascending: true });
 
     if (jsErr) {
-      return NextResponse.json(
-        { ok: false, message: jsErr.message || "Erro ao buscar simulados da jornada." },
-        { status: 400 },
-      );
+      return failedResponse(request, jsErr, "Não foi possível carregar os Simulados da Jornada. Tente novamente.", { studentId, jornadaId });
     }
 
     const orderedSimulados = jornadaSimulados || [];
@@ -189,18 +195,29 @@ export async function POST(
     }
 
     let sj: { id: string } | null = null;
+    // Itens do cronograma anterior com tentativas: permanecem como estão, com seus resultados.
+    let preservedItems = new Set<string>();
 
     if (existingEnroll?.status === "cancelled") {
-      const { error: deleteScheduleErr } = await supabase
+      const reinsertFailure = "Não foi possível preparar o cronograma da matrícula cancelada. Nenhum histórico foi alterado. Tente novamente.";
+      const { data: previousItems, error: previousError } = await supabase
         .from("student_jornada_simulados")
-        .delete()
+        .select("id, jornada_simulado_id")
         .eq("student_jornada_id", existingEnroll.id);
+      if (previousError) return failedResponse(request, previousError, reinsertFailure, { studentId, jornadaId });
 
-      if (deleteScheduleErr) {
-        return NextResponse.json(
-          { ok: false, message: deleteScheduleErr.message || "Erro ao limpar cronograma anterior da matrícula cancelada." },
-          { status: 400 },
-        );
+      const previousIds = (previousItems || []).map((item) => item.id);
+      const { data: attempts, error: attemptsError } = previousIds.length
+        ? await supabase.from("simulado_attempts").select("student_jornada_simulado_id").in("student_jornada_simulado_id", previousIds)
+        : { data: [], error: null };
+      if (attemptsError) return failedResponse(request, attemptsError, reinsertFailure, { studentId, jornadaId });
+
+      const attempted = new Set((attempts || []).map((attempt) => attempt.student_jornada_simulado_id));
+      preservedItems = new Set((previousItems || []).filter((item) => attempted.has(item.id)).map((item) => item.jornada_simulado_id));
+      const replaceableIds = previousIds.filter((itemId) => !attempted.has(itemId));
+      if (replaceableIds.length) {
+        const { error: deleteScheduleErr } = await supabase.from("student_jornada_simulados").delete().in("id", replaceableIds);
+        if (deleteScheduleErr) return failedResponse(request, deleteScheduleErr, reinsertFailure, { studentId, jornadaId });
       }
 
       const { data: reactivated, error: reactivateErr } = await supabase
@@ -217,10 +234,7 @@ export async function POST(
         .single();
 
       if (reactivateErr || !reactivated) {
-        return NextResponse.json(
-          { ok: false, message: reactivateErr?.message || "Erro ao reativar matrícula cancelada." },
-          { status: 400 },
-        );
+        return failedResponse(request, reactivateErr, "Não foi possível reativar a matrícula cancelada. Tente novamente.", { studentId, jornadaId });
       }
 
       sj = reactivated;
@@ -238,10 +252,7 @@ export async function POST(
         .single();
 
       if (sjErr || !created) {
-        return NextResponse.json(
-          { ok: false, message: sjErr?.message || "Erro ao criar matrícula." },
-          { status: 400 },
-        );
+        return failedResponse(request, sjErr, "Não foi possível criar a matrícula. Tente novamente.", { studentId, jornadaId });
       }
 
       sj = created;
@@ -251,12 +262,23 @@ export async function POST(
       return NextResponse.json({ ok: false, message: "Erro ao preparar matrícula." }, { status: 400 });
     }
 
+    const enrollmentId = sj.id;
+    /** Sem cronograma ou aprovação, a matrícula não pode permanecer ativa. */
+    const undoEnrollment = async () => {
+      const { error } = existingEnroll?.status === "cancelled"
+        ? await supabase.from("student_jornadas").update({ status: "cancelled" }).eq("id", enrollmentId)
+        : await supabase.from("student_jornadas").delete().eq("id", enrollmentId);
+      if (error) await logSystemError({ request, source: "jornada_assign_student_undo", actorType: "admin", errorMessage: error.message, safeDetails: { studentId, jornadaId, studentJornadaId: enrollmentId }, severity: "critical" });
+      return error ? " A matrícula ficou incompleta e precisa ser cancelada no cadastro do aluno antes de uma nova tentativa." : " Nenhuma matrícula foi mantida. Tente novamente.";
+    };
+
     const releaseAll = isReleaseWindowClosed(startedAt, expiresAt, examDate);
     const releaseTimestamp = new Date().toISOString();
 
-    const sjsRecords = orderedSimulados.map((js, i) => {
+    const sjsRecords = orderedSimulados.flatMap((js, i) => {
+      if (preservedItems.has(js.id)) return [];
       const shouldReleaseNow = releaseAll || i === 0;
-      return {
+      return [{
         student_jornada_id: sj.id,
         jornada_simulado_id: js.id,
         simulado_id: js.simulado_id,
@@ -264,31 +286,20 @@ export async function POST(
         scheduled_release_at: toDateString(releaseDates[i]),
         status: shouldReleaseNow ? "available" : "locked",
         released_at: shouldReleaseNow ? releaseTimestamp : null,
-      };
+      }];
     });
 
-    let insertedScheduleRows: Array<{
-      id: string;
-      simulado_id: string;
-      order_number: number;
-      scheduled_release_at: string;
-      released_at: string | null;
-      status: string;
-    }> = [];
+    let insertedScheduleRows: Array<{ id: string; status: string }> = [];
 
     if (sjsRecords.length > 0) {
       const { data: insertedRows, error: sjsErr } = await supabase
         .from("student_jornada_simulados")
         .insert(sjsRecords)
-        .select("id, simulado_id, order_number, scheduled_release_at, released_at, status");
+        .select("id, status");
 
       if (sjsErr) {
-        if (existingEnroll?.status === "cancelled") {
-          await supabase.from("student_jornadas").update({ status: "cancelled" }).eq("id", sj.id);
-        } else {
-          await supabase.from("student_jornadas").delete().eq("id", sj.id);
-        }
-        return NextResponse.json({ ok: false, message: sjsErr.message }, { status: 400 });
+        const outcome = await undoEnrollment();
+        return failedResponse(request, sjsErr, `Não foi possível criar o cronograma da Jornada.${outcome}`, { studentId, jornadaId });
       }
 
       insertedScheduleRows = insertedRows || [];
@@ -304,13 +315,9 @@ export async function POST(
         .select("id");
 
       if (approveError || !approvedRows?.length) {
-        if (existingEnroll?.status === "cancelled") {
-          await supabase.from("student_jornadas").update({ status: "cancelled" }).eq("id", sj.id);
-        } else {
-          await supabase.from("student_jornadas").delete().eq("id", sj.id);
-        }
+        const outcome = await undoEnrollment();
         return NextResponse.json(
-          { ok: false, message: "Não foi possível concluir a aprovação formal do aluno." },
+          { ok: false, message: `Não foi possível concluir a aprovação formal do aluno.${outcome}` },
           { status: 409 },
         );
       }
@@ -354,10 +361,32 @@ export async function POST(
         metadata: { approved: true, source: "jornada_assignment", jornada_id: jornadaId },
       });
     } else if (student.status === "inactive") {
-      await Promise.all([
+      const results = await Promise.all([
         supabase.from("students").update({ status: "active" }).eq("id", studentId),
         supabase.from("profiles").update({ is_active: true }).eq("id", studentId),
       ]);
+      const reactivationError = results.find((result) => result.error)?.error;
+      if (reactivationError) {
+        await logSystemError({
+          request,
+          source: "jornada_assign_student_reactivation",
+          actorType: "admin",
+          errorMessage: reactivationError.message,
+          safeDetails: { studentId, jornadaId },
+          severity: "error",
+        });
+      }
+    }
+
+    // A matrícula não desbloqueia a conta: sem acesso à plataforma, nenhum e-mail o anuncia.
+    const [accountResult, profileResult] = await Promise.all([
+      supabase.from("students").select("status").eq("id", studentId).maybeSingle(),
+      supabase.from("profiles").select("is_active, must_change_password").eq("id", studentId).maybeSingle(),
+    ]);
+    const accountError = accountResult.error || profileResult.error;
+    const accountRestricted = !accountError && (accountResult.data?.status !== "active" || isAccountRestricted(accountResult.data, profileResult.data));
+    if (accountRestricted) {
+      await supabase.from("student_jornadas").update({ welcome_email_error: RESTRICTED_ACCOUNT_MESSAGE }).eq("id", sj.id);
     }
 
     // Auditoria da atribuição registrada antes de responder (writes rápidos).
@@ -371,6 +400,7 @@ export async function POST(
         started_at: startedAtRaw,
         expires_at: toDateString(expiresAt),
         simulados_count: orderedSimulados.length,
+        preserved_simulados_count: preservedItems.size,
         planned_simulados_count: jornada.planned_simulados_count || orderedSimulados.length,
       },
       performed_by_name: "Admin",
@@ -399,98 +429,28 @@ export async function POST(
     // persistida. O status de cada envio fica em student_jornadas /
     // student_jornada_simulados e é visível no cadastro do aluno (Reenvio de E-mails).
     const resendApiKey = process.env.RESEND_API_KEY;
-    if (resendApiKey) {
+    if (resendApiKey && !accountRestricted) {
       after(async () => {
         try {
-          const appUrl = getPublicAppUrl();
-          const schedule = orderedSimulados.map((js, i) => {
-            const shouldReleaseNow = releaseAll || i === 0;
-            return {
-              order: js.order_number,
-              title: getLinkedSimuladoTitle(js.simulados) || `Simulado ${js.order_number}`,
-              scheduledReleaseAt: releaseDates[i] ? toDateString(releaseDates[i]) : null,
-              releasedAt: shouldReleaseNow ? releaseTimestamp : null,
-              status: shouldReleaseNow ? "available" : "locked",
-              highlight: shouldReleaseNow,
-            };
-          });
-
+          if (accountError) throw new Error("Não foi possível conferir a situação da conta do aluno.");
           const releasedRows = insertedScheduleRows.filter((row) => row.status === "available");
-          const firstReleasedRow = releasedRows[0] || null;
-          const firstReleasedSimulado = firstReleasedRow
-            ? orderedSimulados.find((item) => item.simulado_id === firstReleasedRow.simulado_id)
+          // Sem senha própria: reaproveita o link ainda válido ou emite outro, sem invalidar nenhum.
+          const link = profileResult.data?.must_change_password
+            ? await getFirstAccessLink(supabase, student, { source: JORNADA_FIRST_ACCESS_SOURCE, student_jornada_id: sj.id })
             : null;
-          const firstSimuladoTitle = firstReleasedRow
-            ? getLinkedSimuladoTitle(firstReleasedSimulado?.simulados) || `Simulado ${firstReleasedRow.order_number}`
-            : null;
-          const firstSimuladoUrl = firstReleasedRow
-            ? `${appUrl}/meus-simulados/${firstReleasedRow.simulado_id}`
-            : null;
-          const baseEmailParams = {
-            studentName: student.name,
-            jornadaTitle: jornada.title,
-            startedAt: startedAtRaw,
-            expiresAt: toDateString(expiresAt),
-            totalSimulados: jornada.planned_simulados_count || orderedSimulados.length,
-            examDate: jornada.exam_date,
-            effectiveEndDate: jornada.effective_end_date,
-            firstSimuladoTitle,
-            firstSimuladoUrl,
-            schedule,
-            jornadaUrl: `${appUrl}/minhas-jornadas`,
-          };
-
-          let subject: string;
-          let html: string;
-          let text: string;
+          const { subject, props } = await loadJornadaEnrollmentEmail(supabase, { enrollmentId: sj.id, studentName: student.name, link, accountApproved: requiresApproval });
+          const html = link ? pendingStudentJornadaConsolidatedTemplate(props) : approvedStudentJornadaConsolidatedTemplate(props);
+          const text = link ? pendingStudentJornadaConsolidatedPlainText(props) : approvedStudentJornadaConsolidatedPlainText(props);
 
           if (requiresApproval) {
-            const rawToken = generateSecureToken();
-            const firstAccessUrl = `${appUrl}/primeiro-acesso?token=${encodeURIComponent(rawToken)}`;
-            const attemptedAt = new Date().toISOString();
-
-            const { error: invalidateError } = await supabase
-              .from("student_registration_confirmations")
-              .update({ used_at: attemptedAt })
-              .eq("user_id", studentId)
-              .eq("purpose", "first_access")
-              .is("used_at", null);
-
-            if (invalidateError) throw new Error("Não foi possível invalidar os links anteriores de primeiro acesso.");
-
-            const { error: tokenError } = await supabase.from("student_registration_confirmations").insert({
-              purpose: "first_access",
-              user_id: studentId,
-              full_name: student.name,
-              email: student.email,
-              token_hash: hashEmailActionToken(rawToken),
-              expires_at: addHours(FIRST_ACCESS_EXPIRATION_HOURS),
-              metadata: { generated_by: "admin", source: "jornada_assignment" },
-            });
-
-            if (tokenError) throw new Error("Não foi possível gerar o link de primeiro acesso.");
-
             await supabase
               .from("students")
               .update({
                 welcome_email_status: "sending",
-                welcome_email_attempted_at: attemptedAt,
+                welcome_email_attempted_at: new Date().toISOString(),
                 welcome_email_error: null,
               })
               .eq("id", studentId);
-
-            const params = {
-              ...baseEmailParams,
-              firstAccessUrl,
-              firstAccessExpiresInHours: FIRST_ACCESS_EXPIRATION_HOURS,
-            };
-            subject = "Seu acesso ao EstudoTOP foi liberado — comece sua Jornada";
-            html = pendingStudentJornadaConsolidatedTemplate(params);
-            text = pendingStudentJornadaConsolidatedPlainText(params);
-          } else {
-            subject = "Sua nova Jornada já começou — primeiro simulado disponível";
-            html = approvedStudentJornadaConsolidatedTemplate(baseEmailParams);
-            text = approvedStudentJornadaConsolidatedPlainText(baseEmailParams);
           }
 
           const resend = new Resend(resendApiKey);
@@ -594,23 +554,11 @@ export async function POST(
       {
         ok: true,
         student_jornada_id: sj.id,
-        message: `Aluno ${existingEnroll?.status === "cancelled" ? "reinserido" : "inserido"} com sucesso.${resendApiKey ? " O e-mail consolidado será enviado em instantes." : ""}`,
+        message: `Aluno ${existingEnroll?.status === "cancelled" ? "reinserido" : "inserido"} com sucesso.${accountRestricted ? ` ${RESTRICTED_ACCOUNT_MESSAGE}` : resendApiKey ? " O e-mail de confirmação será enviado em instantes." : ""}`,
       },
       { status: 201 },
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Erro inesperado.";
-    await logSystemError({
-      request,
-      source: "jornada_assign_student_api",
-      actorType: "admin",
-      errorMessage: message,
-      safeDetails: { jornadaId },
-      severity: "error",
-    });
-    return NextResponse.json(
-      { ok: false, message },
-      { status: 500 },
-    );
+    return failedResponse(request, error, "Não foi possível concluir a matrícula. Confira o cadastro do aluno antes de tentar novamente.", { jornadaId });
   }
 }

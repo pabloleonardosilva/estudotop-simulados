@@ -289,7 +289,7 @@ export async function importHotmartHistoricalSale(supabase: SupabaseClient, inpu
   let status: string;
   try {
     status = existing
-      ? await reprocessHotmartTransaction(supabase, existing.id)
+      ? await reprocessHotmartTransaction(supabase, existing.id, { status: input.sale.status, approvedAt: input.sale.approvedAt })
       : await processHotmartEvent(supabase, normalizedHistoricalEvent(input.sale, input.mapping, input.productId));
   } catch {
     status = "processing_error";

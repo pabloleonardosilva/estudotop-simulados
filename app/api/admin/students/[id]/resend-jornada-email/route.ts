@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { Resend } from "resend";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { requireAdmin } from "@/lib/server/authGuard";
-import { jornadaEnrollmentTemplate, jornadaEnrollmentPlainText } from "@/app/lib/email/jornadaEmailTemplates";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
-import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
+import { getFirstAccessLink, JORNADA_FIRST_ACCESS_SOURCE } from "@/lib/server/eventEnrollment";
+import { buildJornadaEnrollmentEmail, isAccountRestricted } from "@/lib/server/jornadaEnrollment";
 
 export async function POST(
   request: NextRequest,
@@ -32,7 +32,7 @@ export async function POST(
 
     const { data: student, error: studentError } = await supabase
       .from("students")
-      .select("id, name, email")
+      .select("id, name, email, status")
       .eq("id", id)
       .single();
 
@@ -42,7 +42,7 @@ export async function POST(
 
     const { data: enrollment, error: enrollmentError } = await supabase
       .from("student_jornadas")
-      .select("id, jornadas:jornada_id(id, title)")
+      .select("id, status, expires_at, jornadas:jornada_id(id, title)")
       .eq("student_id", id)
       .eq("jornada_id", jornadaId)
       .maybeSingle();
@@ -53,20 +53,23 @@ export async function POST(
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const jornadaTitle = (enrollment.jornadas as any)?.title || "Jornada";
-    const appUrl = getPublicAppUrl();
+    if (enrollment.status !== "active" || enrollment.expires_at < new Date().toISOString().slice(0, 10)) {
+      return NextResponse.json({ ok: false, message: "A matrícula nesta Jornada não está ativa. O e-mail não foi enviado." }, { status: 409 });
+    }
+    const { data: profile, error: profileError } = await supabase.from("profiles").select("is_active, must_change_password").eq("id", id).maybeSingle();
+    if (profileError) throw profileError;
+    if (student.status !== "active" || isAccountRestricted(student, profile)) {
+      return NextResponse.json({ ok: false, message: "A conta do aluno está bloqueada, inativa ou aguardando aprovação. Regularize a conta antes de reenviar o e-mail." }, { status: 409 });
+    }
 
+    const link = profile?.must_change_password ? await getFirstAccessLink(supabase, student, { source: JORNADA_FIRST_ACCESS_SOURCE, student_jornada_id: enrollment.id }) : null;
+    const email = await buildJornadaEnrollmentEmail(supabase, { enrollmentId: enrollment.id, studentName: student.name, link });
     const resend = new Resend(resendApiKey);
     const { error: emailError } = await resend.emails.send({
       from: "EstudoTOP <estudotop@estudotop.com.br>",
       replyTo: "estudotop@estudotop.com.br",
       to: student.email,
-      subject: `Você foi inserido(a) na Jornada ${jornadaTitle}!`,
-      html: jornadaEnrollmentTemplate({
-        studentName: student.name,
-        jornadaTitle,
-        studentAreaUrl: `${appUrl}/meus-simulados`,
-      }),
-      text: jornadaEnrollmentPlainText(student.name, jornadaTitle),
+      ...email,
     });
     if (emailError) {
       await supabase
@@ -90,7 +93,7 @@ export async function POST(
   } catch (error) {
     void logSystemError({ source: "api.admin.students.resend_jornada_email", error, request, metadata: { student_id: id } });
     return NextResponse.json(
-      { ok: false, message: error instanceof Error ? error.message : "Erro inesperado ao reenviar e-mail da Jornada." },
+      { ok: false, message: "Não foi possível reenviar o e-mail da Jornada. Tente novamente." },
       { status: 500 },
     );
   }

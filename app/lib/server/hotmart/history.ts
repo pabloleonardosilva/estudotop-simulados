@@ -15,7 +15,7 @@ export async function recordHotmartHistory(supabase: SupabaseClient, input: {
   newData?: Record<string, unknown> | null;
   metadata?: Record<string, unknown>;
 }) {
-  await supabase.from("hotmart_history").insert({
+  const { error } = await supabase.from("hotmart_history").insert({
     action: input.action,
     actor_type: input.actorType || "system",
     actor_id: input.actorId || null,
@@ -27,4 +27,5 @@ export async function recordHotmartHistory(supabase: SupabaseClient, input: {
     new_data: input.newData ? sanitizeLogMetadata(input.newData) : null,
     metadata: sanitizeLogMetadata(input.metadata),
   });
+  return error;
 }

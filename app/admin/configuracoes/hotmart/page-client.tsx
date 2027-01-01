@@ -27,9 +27,25 @@ const emptyReadiness: Readiness = { hottok: false, client_id: false, client_secr
 // oferecido no modal — nunca para acionar reprocessamento por conta própria.
 const HOTMART_REPROCESS_ELIGIBLE_STATUSES = ["received", "pending_mapping", "pending_destination", "processing_error", "refund_reconciliation_required"];
 
+// Espelha os códigos de pendência gravados pelo processor: cada um exige uma providência do Admin.
+const HOTMART_REVIEW_LABELS: Record<string, string> = {
+  ACCOUNT_RESTRICTED: "Acesso registrado em conta bloqueada ou inativa",
+  PURCHASE_NOT_APPROVED: "Compra sem pagamento aprovado",
+  FINANCIAL_STATE_REQUIRES_REVIEW: "Situação financeira requer verificação",
+  IDENTITY_REQUIRES_REVIEW: "E-mail da compra difere da conta vinculada",
+  ACCOUNT_NOT_ELIGIBLE: "Conta não elegível para acesso de aluno",
+};
+
+function canReprocessTransaction(transaction: Transaction, hasActiveMapping: boolean) {
+  if (["REFUNDED", "CHARGEBACK", "CANCELED", "EXPIRED", "DELAYED"].includes(transaction.purchase_status.toUpperCase())) return false;
+  if (transaction.processing_error_code === "ACCOUNT_RESTRICTED" || transaction.processing_status === "processing_error") return true;
+  return transaction.processing_status.startsWith("pending") && (transaction.processing_status !== "pending_mapping" || hasActiveMapping);
+}
+
 function processingStatusLabel(status: string, refundRequestState?: string | null, errorCode?: string | null) {
   if (refundRequestState === "reconciliation_required") return "Pedido de reembolso recebido";
   if (errorCode === "COMMERCIAL_DATE_REQUIRES_REVIEW") return "Data da compra requer verificação";
+  if (errorCode && HOTMART_REVIEW_LABELS[errorCode]) return HOTMART_REVIEW_LABELS[errorCode];
   const labels: Record<string, string> = {
     pending_mapping: "Aguardando vínculo com Jornada ou Evento",
     pending_destination: "Destino indisponível para concessão",
@@ -79,6 +95,7 @@ function purchaseStatusTone(status: string) {
 }
 
 function processingStatusTone(status: string, refundRequestState?: string | null, errorCode?: string | null) {
+  if (errorCode && HOTMART_REVIEW_LABELS[errorCode]) return "warning";
   if (status === "processed") return "success";
   if (refundRequestState === "reconciliation_required" || errorCode === "COMMERCIAL_DATE_REQUIRES_REVIEW") return "warning";
   if (status === "blocked_financial" || status === "processing_error") return "danger";
@@ -141,7 +158,7 @@ function deriveTransactionFlags(transaction: Transaction, mappings: Mapping[]) {
       : anyMapping ? "mapping_inactive"
       : "unlinked";
   const canLink = linkState === "unlinked";
-  const canReprocess = transaction.processing_status.startsWith("pending") && (transaction.processing_status !== "pending_mapping" || Boolean(activeMapping));
+  const canReprocess = canReprocessTransaction(transaction, Boolean(activeMapping));
   const canExtend = transaction.processing_status === "pending_duplicate_purchase" && transaction.destination_type === "jornada";
   const canRefund = transaction.processing_status.startsWith("pending");
   const awaitingDestinationCopy = linkState === "unlinked" && (transaction.processing_status === "pending_mapping" || transaction.processing_status === "pending_destination");
@@ -815,7 +832,7 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
     // "Vincular" depende primordialmente do estado REAL do mapping — nunca existe mapping ativo/válido
     // para este UCODE — e não fica escondido por causa do processing_status da transação específica.
     const canLink = linkState === "unlinked";
-    const canReprocess = item.processing_status.startsWith("pending") && (item.processing_status !== "pending_mapping" || Boolean(activeMapping));
+    const canReprocess = canReprocessTransaction(item, Boolean(activeMapping));
     const canExtend = item.processing_status === "pending_duplicate_purchase" && item.destination_type === "jornada";
     const canRefund = item.processing_status.startsWith("pending");
     // Apenas apresentação: quando o produto não tem vínculo algum E o processamento também aponta
@@ -823,7 +840,7 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
     // Não altera processing_status, linkState nem nenhuma semântica interna — só o texto exibido aqui.
     const awaitingDestinationCopy = linkState === "unlinked" && (item.processing_status === "pending_mapping" || item.processing_status === "pending_destination");
     const situationLabel = awaitingDestinationCopy ? "Aguardando definição de destino" : processingStatusLabel(item.processing_status, item.refund_request_state, item.processing_error_code);
-    const situationHelper = awaitingDestinationCopy ? "Vincule este produto a uma Jornada ou Evento para permitir o processamento." : null;
+    const situationHelper = awaitingDestinationCopy ? "Vincule este produto a uma Jornada ou Evento para permitir o processamento." : item.processing_error_message || null;
     return <div key={item.id} className="et-admin-dark-list-card overflow-hidden p-5 transition hover:-translate-y-0.5 hover:border-white/[0.12] sm:p-6">
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
@@ -999,7 +1016,7 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
   }
 
   const pending = data.transactions
-    .filter((item) => item.processing_status.startsWith("pending") || item.processing_status === "processing_error" || item.processing_status === "refund_reconciliation_required" || item.refund_request_state === "reconciliation_required");
+    .filter((item) => item.processing_status.startsWith("pending") || item.processing_status === "processing_error" || item.processing_error_code === "ACCOUNT_RESTRICTED" || item.processing_status === "refund_reconciliation_required" || item.refund_request_state === "reconciliation_required");
   const commercialDateReviews = pending.filter((item) => item.processing_error_code === "COMMERCIAL_DATE_REQUIRES_REVIEW");
   const duplicates = data.transactions.filter((item) => item.processing_status === "pending_duplicate_purchase");
   const duplicateStudents = data.transactions.filter((item) => item.possible_duplicate_student_id && !item.resolved_at);
