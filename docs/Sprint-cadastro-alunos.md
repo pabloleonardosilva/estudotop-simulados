@@ -1,5 +1,14 @@
 # Sprint Cadastro de Alunos — Central de Tentativas Incompletas
 
+## 01/01/2027 — Inscrição em Evento não depende mais de senha nem de login (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- O cadastro de aluno novo por Evento não mudou. O e-mail de confirmação da inscrição sai depois que a senha é definida.
+- Conta ativa sem senha é inscrita na hora e recebe o link de primeira senha no próprio e-mail de confirmação (`metadata.source = event_enrollment`). Link expirado não desfaz a inscrição; outro pode ser pedido na página do Evento ou, para contas elegíveis, em "Esqueci minha senha".
+- Informar um e-mail na página pública nunca define nem altera senha. O pedido público também não invalida links de primeiro acesso existentes: reenvia o mesmo link da inscrição, com a validade original. A redefinição pelo Admin e os demais fluxos continuam invalidando os anteriores. Definir a senha encerra todos.
+- Contas pendentes, inativas, bloqueadas ou com perfil desativado seguem as regras de 31/12/2026: a inscrição não aprova, reativa nem contorna a restrição.
+
+Regra completa: `docs/Sprint-evento-de-simulado.md`, 01/01/2027.
+
 ## 31/12/2026 — Primeiro acesso pelo link do Evento, recuperação de senha Hotmart e registro de recusas (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
 
 ### Defeito 1 — "link inválido ou expirado" logo após confirmar o e-mail

@@ -91,7 +91,7 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
         const response = await fetch(`/api/events/${slug}/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
         const json = await response.json().catch(() => ({}));
         if (json.code === "EVENT_REGISTRATION_CLOSED") return showClosed();
-        if (!response.ok || !json.ok) return setMessage(json.message || "Link de confirmação inválido ou expirado.");
+        if (!response.ok || !json.ok) return setMessage(json.message || "Este link não é mais válido. Se você solicitou mais de um e-mail, utilize o mais recente ou solicite um novo link.");
         // A intenção já foi validada com segurança pelo backend (token de uso
         // único hash-comparado). Comparamos o e-mail dela com uma sessão
         // porventura já aberta neste navegador — nunca o contrário — para
@@ -166,7 +166,7 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
       if (confirmationState !== "confirmation_email_sent" && confirmationState !== "confirmation_pending") {
         return setMessage("Não foi possível confirmar o envio agora. Tente novamente.");
       }
-      setMessage(json.message || "Enviamos um e-mail para você continuar sua inscrição neste Evento.");
+      setMessage(json.message || "");
       setSent(true);
     } catch {
       setMessage("Não foi possível continuar agora. Verifique sua conexão e tente novamente.");
@@ -186,9 +186,9 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
         <p className="mt-6 text-xs font-bold uppercase tracking-[0.22em] text-orange-500">Inscrição para o Simulado</p>
         <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">Confira seu e-mail</h1>
         <p className="mx-auto mt-4 max-w-md text-sm leading-7 text-slate-600">
-          Enviamos um e-mail para você continuar sua inscrição neste Evento
-          {email && <> (<span className="font-semibold text-slate-800">{maskEmail(email)}</span>)</>}.
-          O link possui validade curta. Abra sua caixa de entrada e confirme o acesso para continuar o cadastro.
+          Recebemos seu pedido. As instruções para participar deste Evento são enviadas para
+          {email ? <> <span className="font-semibold text-slate-800">{maskEmail(email)}</span></> : " o seu e-mail"}.
+          Se você já está inscrito e tem senha, basta entrar na plataforma.
         </p>
         <p className="mt-4 text-xs leading-6 text-slate-400">
           Se não encontrar a mensagem, verifique também as pastas Spam, Lixo eletrônico ou Promoções.
@@ -196,8 +196,9 @@ export default function EventoPublicClient({ slug }: { slug: string }) {
 
         {message && <p className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">{message}</p>}
 
-        <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+        <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:justify-center">
           <PremiumButton variant="secondary" disabled={sending} onClick={() => void requestConfirmation()}>{sending && <Loader2 size={16} className="animate-spin" />} {sending ? "Enviando..." : "Reenviar e-mail"}</PremiumButton>
+          <PremiumButton variant="secondary" onClick={() => router.push(loginPath)}>Entrar na plataforma</PremiumButton>
           <PremiumButton variant="ghost" onClick={() => { setSent(false); setEmail(""); setMessage(""); }}>Usar outro e-mail</PremiumButton>
         </div>
       </section>

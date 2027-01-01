@@ -20,7 +20,9 @@ const FIRST_ACCESS_EXPIRATION_HOURS = 72;
 export async function sendFirstAccessEmail(
   studentId: string,
   temporaryPassword?: string,
-  options?: { preserveAccountStatus?: boolean },
+  // issuedLink: link já emitido por outro fluxo. É enviado como está, sem gerar outro
+  // nem invalidar os anteriores.
+  options?: { preserveAccountStatus?: boolean; issuedLink?: { token: string; validity: string; idempotencyKey: string } },
 ) {
   const resendApiKey = process.env.RESEND_API_KEY;
   if (!resendApiKey) throw new Error("RESEND_API_KEY não foi configurada no .env.local.");
@@ -34,36 +36,38 @@ export async function sendFirstAccessEmail(
 
   if (error || !student?.email) throw new Error("Aluno não encontrado para envio do e-mail.");
 
-  const rawToken = generateSecureToken();
+  const rawToken = options?.issuedLink?.token ?? generateSecureToken();
   const firstAccessUrl = `${getPublicAppUrl()}/primeiro-acesso?token=${encodeURIComponent(rawToken)}`;
 
-  const { error: invalidateError } = await supabase
-    .from("student_registration_confirmations")
-    .update({ used_at: new Date().toISOString() })
-    .eq("user_id", studentId)
-    .eq("purpose", "first_access")
-    .is("used_at", null);
+  if (!options?.issuedLink) {
+    const { error: invalidateError } = await supabase
+      .from("student_registration_confirmations")
+      .update({ used_at: new Date().toISOString() })
+      .eq("user_id", studentId)
+      .eq("purpose", "first_access")
+      .is("used_at", null);
 
-  if (invalidateError) {
-    throw new Error("Não foi possível invalidar os links anteriores de criação de senha.");
-  }
+    if (invalidateError) {
+      throw new Error("Não foi possível invalidar os links anteriores de criação de senha.");
+    }
 
-  const { error: tokenError } = await supabase.from("student_registration_confirmations").insert({
-    purpose: "first_access",
-    user_id: studentId,
-    full_name: student.name,
-    email: student.email,
-    token_hash: hashEmailActionToken(rawToken),
-    expires_at: addHours(FIRST_ACCESS_EXPIRATION_HOURS),
-    metadata: {
-      generated_by: "admin",
-      temporary_password: Boolean(temporaryPassword),
-      preserve_account_status: Boolean(options?.preserveAccountStatus),
-    },
-  });
+    const { error: tokenError } = await supabase.from("student_registration_confirmations").insert({
+      purpose: "first_access",
+      user_id: studentId,
+      full_name: student.name,
+      email: student.email,
+      token_hash: hashEmailActionToken(rawToken),
+      expires_at: addHours(FIRST_ACCESS_EXPIRATION_HOURS),
+      metadata: {
+        generated_by: "admin",
+        temporary_password: Boolean(temporaryPassword),
+        preserve_account_status: Boolean(options?.preserveAccountStatus),
+      },
+    });
 
-  if (tokenError) {
-    throw new Error("Não foi possível gerar o link de criação de senha.");
+    if (tokenError) {
+      throw new Error("Não foi possível gerar o link de criação de senha.");
+    }
   }
 
   const passBlock = temporaryPassword
@@ -92,10 +96,10 @@ export async function sendFirstAccessEmail(
         <div style="text-align:center;">
           <a href="${firstAccessUrl}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:800;border-radius:14px;padding:15px 22px;">Definir nova senha</a>
         </div>
-        <p style="margin:22px 0 0;font-size:12px;line-height:1.6;color:#64748b;">Este link expira em ${FIRST_ACCESS_EXPIRATION_HOURS} horas. Se você não solicitou essa alteração, ignore este e-mail.</p>
+        <p style="margin:22px 0 0;font-size:12px;line-height:1.6;color:#64748b;">${options?.issuedLink ? `Este link vale ${options.issuedLink.validity}.` : `Este link expira em ${FIRST_ACCESS_EXPIRATION_HOURS} horas.`} Se você não solicitou essa alteração, ignore este e-mail.</p>
       `,
     ),
-  });
+  }, options?.issuedLink && { idempotencyKey: options.issuedLink.idempotencyKey });
 
   if (emailError) {
     throw new Error("Não foi possível enviar o e-mail de criação de senha.");

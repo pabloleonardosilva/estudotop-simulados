@@ -4,6 +4,7 @@ import { Resend } from "resend";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { addHours, deriveHotmartFirstAccessToken, hashEmailActionToken } from "@/lib/security/registrationTokens";
 import { getPublicAppUrl } from "@/lib/server/publicAppUrl";
+import { buildEnrollmentEmail } from "@/lib/server/eventEnrollment";
 
 const FROM_EMAIL = "EstudoTOP <estudotop@estudotop.com.br>";
 const FIRST_ACCESS_HOURS = 72;
@@ -40,7 +41,7 @@ export async function sendHotmartTransactionEmail(supabase: SupabaseClient, tran
   if (claimError || !claim?.claimed || !claim.claimed_at) return false;
   const claimedAt = claim.claimed_at;
   const { data: claimed } = await supabase.from("hotmart_transactions")
-    .select("id,student_id,buyer_email,buyer_name,product_name_snapshot,destination_type")
+    .select("id,student_id,buyer_email,buyer_name,product_name_snapshot,destination_type,event_id")
     .eq("id", transactionId).maybeSingle();
   if (!claimed) {
     await supabase.rpc("complete_hotmart_transaction_email", { p_transaction_id: transactionId, p_email_type: emailType, p_claimed_at: claimedAt, p_success: false, p_error: "Transação não encontrada após claim." });
@@ -94,7 +95,16 @@ export async function sendHotmartTransactionEmail(supabase: SupabaseClient, tran
     const safeTitle = escapeHtml(title);
     const safeName = escapeHtml(claimed.buyer_name || "aluno");
     const safeMessage = escapeHtml(message);
-    const { error } = await new Resend(resendKey).emails.send({
+    // Compra que criou a inscrição no Evento: este e-mail já é a confirmação padrão.
+    // Conversão de inscrição anterior e Jornadas mantêm o e-mail de acesso.
+    let enrollmentEmail: Awaited<ReturnType<typeof buildEnrollmentEmail>> | null = null;
+    if (!pending && claimed.destination_type === "event" && claimed.event_id) {
+      const { data: granted, error: grantedError } = await supabase.from("hotmart_history").select("id")
+        .eq("transaction_id", transactionId).eq("action", "event_access_granted").limit(1).maybeSingle();
+      if (grantedError) throw new Error("HOTMART_ENROLLMENT_LOOKUP_FAILED");
+      if (granted) enrollmentEmail = await buildEnrollmentEmail(supabase, { eventId: claimed.event_id, studentName: claimed.buyer_name, firstAccessToken: accessToken, purchasedProduct: claimed.product_name_snapshot });
+    }
+    const { error } = await new Resend(resendKey).emails.send(enrollmentEmail ? { from: FROM_EMAIL, to: claimed.buyer_email, ...enrollmentEmail } : {
       from: FROM_EMAIL, to: claimed.buyer_email, subject: title,
       html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto"><h1>${safeTitle}</h1><p>Olá, ${safeName}.</p><p>${safeMessage}</p><p><a href="${ctaUrl}">${pending ? "Acompanhar no EstudoTOP" : accessIdentity.ctaLabel}</a></p><p>Nos próximos acessos, utilize sempre o EstudoTOP.</p></div>`,
       text: `${title}\n\n${message}\n\n${ctaUrl}\n\nNos próximos acessos, utilize sempre o EstudoTOP.`,

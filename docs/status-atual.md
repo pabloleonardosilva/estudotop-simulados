@@ -2842,3 +2842,13 @@ Confirmados novamente por SELECT: `jornadas.max_attempts` e `simulado_events.max
 O usuário autorizou um único commit e push para `origin/main`, com verificação posterior do deployment automático da Vercel. As afirmações anteriores “sem commit/push/deploy” descrevem as etapas anteriores. Nenhum deploy manual está autorizado. A alteração do Criador Manual e seus trechos documentais permanecem fora deste commit. Regressão repetida: 101/105 passaram, incluindo 30/30 focais; as mesmas quatro falhas anteriores permaneceram. Não há nova falha identificada no escopo. Homologação autenticada depende de navegador/sessão disponível; não criar sessões por impersonação.
 
 Fechamento local (02/10/2026): npx.cmd tsc --noEmit PASS; npm.cmd run build PASS (112 paginas; acesso de rede somente para fonte); Playwright local 817/817 PASS e nova spec repetida 29/29 PASS apos revisao dos delimitadores SQL; ESLint comparado com HEAD em 49 arquivos, 107 -> 104 diagnosticos, nenhum novo; git diff --check PASS. Inventario final: 57 arquivos (49 codigo/testes, 7 documentos, 1 migration nova). Sem migration executada, escrita em producao, commit, push ou deploy.
+
+## 01/01/2027 — Inscrição direta em Eventos (publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+Conta ativa é vinculada ao Evento ao informar o e-mail, sem login nem token, e toda nova inscrição passa a ter um e-mail padrão de confirmação. Sem migration.
+
+**Fechamento complementar:** pedidos públicos não invalidam links de primeiro acesso existentes; a resposta pública é a mesma com ou sem falha do provedor, pois o e-mail sai depois dela (`after()`); reenvios têm espera e limite por aluno. Na inserção de compradores antigos da Hotmart, o envio continua desmarcado por padrão.
+
+**Conferências:** token derivado por HMAC-SHA256 com `REGISTRATION_TOKEN_SECRET`, disponível só no servidor e sem valor alternativo no código. Testes de primeiro acesso, Eventos, senha, integridade e Hotmart aprovados. Nos testes de Jornadas, 173 passaram e 1 falhou: `tests/jornada-release-modes.spec.ts:611` compara o código com o HEAD anterior às modalidades de liberação e está desatualizado desde a publicação delas; a rota testada não foi alterada.
+
+Regra, limitações e testes: `docs/Sprint-evento-de-simulado.md`, 01/01/2027.

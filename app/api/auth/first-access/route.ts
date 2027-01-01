@@ -7,6 +7,7 @@ import { passwordPolicyError } from "@/lib/auth/passwordPolicy";
 import { getPasswordPolicyContext } from "@/lib/server/passwordPolicyContext";
 import { releaseStudentAfterPassword } from "@/lib/server/passwordActivation";
 import { logPasswordActivity } from "@/app/lib/server/studentActivityLog";
+import { EVENT_FIRST_ACCESS_SOURCE, sendDeferredEnrollmentConfirmation } from "@/lib/server/eventEnrollment";
 
 type FirstAccessPayload = {
   token?: string;
@@ -144,6 +145,13 @@ export async function POST(request: Request) {
       pendingAuthorized = student.status === "pending" && confirmation.metadata?.source === "hotmart";
       if (student.status !== "active" && !pendingAuthorized) return refuseAccount("account_restricted");
     }
+    // O link da inscrição serve só para a primeira senha: se ela já foi definida por outro
+    // caminho, ele não pode trocá-la.
+    if (confirmation.metadata?.source === EVENT_FIRST_ACCESS_SOURCE) {
+      const { data: profile, error: profileError } = await supabase.from("profiles").select("must_change_password").eq("id", confirmation.user_id).maybeSingle();
+      if (profileError || !profile) return refuseAccount("lookup_failed");
+      if (!profile.must_change_password) return refuseAccount("password_already_set");
+    }
 
     const context = await getPasswordPolicyContext(supabase, confirmation.user_id, confirmation.email);
     const policyError = passwordPolicyError(password || "", confirmPassword, context);
@@ -177,16 +185,22 @@ export async function POST(request: Request) {
       }
     }
 
+    // Encerra este link e qualquer outro de primeira senha ainda válido da mesma conta.
     const { error: tokenUpdateError } = await supabase
       .from("student_registration_confirmations")
       .update({ used_at: new Date().toISOString() })
-      .eq("id", confirmation.id);
+      .eq("user_id", confirmation.user_id)
+      .eq("purpose", "first_access")
+      .is("used_at", null);
     if (tokenUpdateError) {
       void logSystemError({ source: "api.auth.first_access.token", error: tokenUpdateError, request });
       return NextResponse.json({ ok: false, code: "PASSWORD_UPDATED_POST_STEP_FAILED", password_updated: true, message: "Sua senha foi atualizada, mas o acesso não pôde ser finalizado. Tente concluir novamente." }, { status: 500 });
     }
 
     await logPasswordActivity({ supabase, studentId: confirmation.user_id, eventType: "password_changed", description: "Senha definitiva criada pelo aluno", performedByName: "Aluno", details: { source: "first_access_token", changed_by: "student" } });
+
+    const eventId = confirmation.metadata?.event_id;
+    if (typeof eventId === "string") after(() => sendDeferredEnrollmentConfirmation(supabase, { eventId, studentId: confirmation.user_id }, request));
 
     const response = NextResponse.json({
       ok: true,

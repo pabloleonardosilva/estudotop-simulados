@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { getStudentFromRequest } from "@/lib/server/supabaseStudentAuth";
@@ -6,6 +6,7 @@ import { hashEmailActionToken } from "@/lib/security/registrationTokens";
 import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
 import { ensureStudentRecordForExistingIdentity } from "@/lib/server/studentAccountService";
 import { logSecurityEvent } from "@/app/lib/server/auditLogger";
+import { enrollStudentInEvent, sendEnrollmentConfirmation } from "@/lib/server/eventEnrollment";
 
 export async function POST(request: Request) {
   const supabase = createSupabaseAdminClient();
@@ -86,8 +87,10 @@ export async function POST(request: Request) {
   }
   if (!student) return NextResponse.json({ ok: false, message: "Autentique-se para confirmar a participação." }, { status: 401 });
 
-  const { data: participant, error } = await supabase.from("simulado_event_participants").upsert({ event_id: intent.event_id, student_id: student.id, source: "public_link" }, { onConflict: "event_id,student_id", ignoreDuplicates: true }).select("id,event_id").maybeSingle();
+  const { participantId, error } = await enrollStudentInEvent(supabase, { eventId: intent.event_id, studentId: student.id, source: "public_link" });
   if (error) return NextResponse.json({ ok: false, message: "Não foi possível confirmar sua participação." }, { status: 500 });
+  if (participantId) after(() => sendEnrollmentConfirmation(supabase, participantId, request));
+  const participant = participantId ? { id: participantId, event_id: intent.event_id } : null;
   await supabase.from("simulado_event_join_intents").update({ consumed_at: new Date().toISOString() }).eq("id", intent.id);
   const response = NextResponse.json({ ok: true, message: "Participação confirmada.", participant, event_id: intent.event_id });
   response.cookies.delete("estudotop_event_intent");

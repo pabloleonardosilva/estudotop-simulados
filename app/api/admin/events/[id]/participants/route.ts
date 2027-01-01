@@ -4,6 +4,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
 import { logActivity } from "@/lib/logging/activity-log";
 import { logSystemError } from "@/lib/logging/error-log";
+import { sendEnrollmentConfirmation } from "@/lib/server/eventEnrollment";
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const admin = await requireAdmin(request);
@@ -140,5 +141,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     metadata: { event_id: eventId, event_name: event.name, student_id: studentId, student_email: student.email, source: "admin" },
   });
 
-  return NextResponse.json({ ok: true, message: "Aluno adicionado ao Evento com sucesso.", participant: { ...participant, attempts_count: 0 } }, { status: 201 });
+  const notified = await sendEnrollmentConfirmation(supabase, participant.id, request);
+
+  return NextResponse.json({ ok: true, message: notified ? "Aluno adicionado ao Evento com sucesso." : "Aluno adicionado ao Evento com sucesso, mas o e-mail de confirmação não pôde ser enviado.", participant: { ...participant, attempts_count: 0 } }, { status: 201 });
 }

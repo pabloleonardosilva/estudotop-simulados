@@ -7,6 +7,7 @@ import { logSystemError } from "@/app/lib/server/auditLogger";
 import { authUserExists } from "@/lib/server/studentAccountRepair";
 import { createStudentAccount, studentAccountErrorResponse } from "@/lib/server/studentAccountService";
 import { publicRegistrationCodeTemplate } from "@/lib/email/studentRegistrationTemplates";
+import { deferEnrollmentConfirmation, enrollStudentInEvent } from "@/lib/server/eventEnrollment";
 import {
   touchRegistrationAttemptResend,
   markRegistrationAttemptConfirmed,
@@ -294,13 +295,15 @@ export async function POST(request: Request) {
       // O Evento pode ter encerrado enquanto a conta era criada: a conta é
       // preservada, mas o vínculo não é gerado e o aluno é informado.
       const enrollment = await eventAcceptsRegistration(eventId);
-      const { error: participantError } = enrollment.error || !enrollment.open
-        ? { error: enrollment.error }
-        : await supabase.from("simulado_event_participants").upsert({ event_id: eventId, student_id: userId, source: "registration" }, { onConflict: "event_id,student_id", ignoreDuplicates: true });
+      const { participantId, error: participantError } = enrollment.error || !enrollment.open
+        ? { participantId: null, error: enrollment.error }
+        : await enrollStudentInEvent(supabase, { eventId, studentId: userId, source: "registration" });
       if (participantError) {
         void logSystemError({ source: "api.auth.confirm_registration.event_participant", error: participantError, request, metadata: { user_id: userId, event_id: eventId } });
         return NextResponse.json({ ok: false, code: "EVENT_PARTICIPANT_FAILED", message: "Sua conta foi criada, mas a participação no Evento não pôde ser concluída. Abra novamente o link do Evento para continuar." }, { status: 500 });
       }
+      // O e-mail de confirmação sai quando a senha for definida, na etapa seguinte.
+      if (participantId) await deferEnrollmentConfirmation(participantId, userId, request);
 
       const { data: finalizedConfirmation, error: confirmationUpdateError } = await supabase.from("student_registration_confirmations").update({ user_id: userId }).eq("id", confirmation.id).eq("used_at", claimedAt).select("id").maybeSingle();
       if (confirmationUpdateError || !finalizedConfirmation) {

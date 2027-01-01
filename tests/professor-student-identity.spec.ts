@@ -160,7 +160,8 @@ test.describe("4. POST /api/events/join — segurança: só identidade autentica
 
   test("participant e consumo de intent reaproveitam exatamente o mesmo código do fluxo de aluno já existente (sem duplicar lógica)", () => {
     const source = read(JOIN_ROUTE);
-    expect(source).toContain('.from("simulado_event_participants").upsert({ event_id: intent.event_id, student_id: student.id, source: "public_link" }, { onConflict: "event_id,student_id", ignoreDuplicates: true })');
+    expect(source).toContain('enrollStudentInEvent(supabase, { eventId: intent.event_id, studentId: student.id, source: "public_link" })');
+    expect(read("lib/server/eventEnrollment.ts")).toContain('.upsert({ event_id: input.eventId, student_id: input.studentId, source: input.source }, { onConflict: "event_id,student_id", ignoreDuplicates: true })');
     expect(source).toContain('.from("simulado_event_join_intents").update({ consumed_at: new Date().toISOString() }).eq("id", intent.id)');
   });
 });

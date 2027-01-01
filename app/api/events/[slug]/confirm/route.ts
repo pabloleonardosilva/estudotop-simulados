@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { addHours, generateSecureToken, hashEmailActionToken } from "@/lib/security/registrationTokens";
 import { effectiveEventStatus } from "@/lib/server/simuladoEvents";
@@ -8,14 +8,15 @@ import { findAuthUserByEmail } from "@/lib/server/studentAccountRepair";
 const COOKIE = "estudotop_event_intent";
 const FIRST_ACCESS_EXPIRATION_HOURS = 72;
 const RECOVERY_FALLBACK_MESSAGE = "Não foi possível retomar seu cadastro automaticamente. Solicite a redefinição de senha.";
+const INVALID_LINK_MESSAGE = "Este link não é mais válido. Se você solicitou mais de um e-mail, utilize o mais recente ou solicite um novo link.";
 
 export async function POST(request: Request, { params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const body = await request.json().catch(() => null) as { token?: unknown } | null;
   const token = typeof body?.token === "string" ? body.token.trim() : "";
   if (!/^[a-f0-9]{64}$/.test(token)) {
-    void logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "system", severity: "warning", metadata: { reason: "malformed", slug } });
-    return NextResponse.json({ ok: false, message: "Link de confirmação inválido ou expirado." }, { status: 400 });
+    after(() => logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "system", severity: "warning", metadata: { reason: "malformed", slug } }));
+    return NextResponse.json({ ok: false, message: INVALID_LINK_MESSAGE }, { status: 400 });
   }
   const supabase = createSupabaseAdminClient();
   const { data: intent } = await supabase.from("simulado_event_join_intents").select("id,email,event_id,expires_at,consumed_at,simulado_events:event_id(id,public_slug,status,starts_at,ends_at,started_at,simulado_id)").eq("token_hash", hashEmailActionToken(token)).maybeSingle();
@@ -32,10 +33,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
             ? "slug_mismatch"
             : null;
   if (rejectionReason) {
-    void logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "system", severity: "warning", resourceType: "simulado_event_join_intents", resourceId: intent?.id, metadata: { reason: rejectionReason, event_id: intent?.event_id, slug } });
-    return NextResponse.json({ ok: false, message: "Link de confirmação inválido ou expirado." }, { status: 400 });
+    after(() => logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "system", severity: "warning", resourceType: "simulado_event_join_intents", resourceId: intent?.id, metadata: { reason: rejectionReason, event_id: intent?.event_id, slug } }));
+    return NextResponse.json({ ok: false, message: INVALID_LINK_MESSAGE }, { status: 400 });
   }
-  if (!intent || !event) return NextResponse.json({ ok: false, message: "Link de confirmação inválido ou expirado." }, { status: 400 });
+  if (!intent || !event) return NextResponse.json({ ok: false, message: INVALID_LINK_MESSAGE }, { status: 400 });
   const status = effectiveEventStatus(event);
   if (status === "closed" || status === "archived") return NextResponse.json({ ok: false, code: "EVENT_REGISTRATION_CLOSED", message: "O período de inscrições deste Evento foi encerrado." }, { status: 409 });
 
@@ -59,7 +60,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     } else if (profile?.role === "student" && profile.must_change_password === true && student.status !== "active") {
       // Pendente, inativa ou bloqueada: inscrever-se ou definir senha não aprova nem
       // reativa conta. Nenhum token é emitido ou invalidado.
-      void logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "student", actorId: student.id, severity: "warning", resourceType: "simulado_event_join_intents", resourceId: intent.id, metadata: { reason: "account_restricted", event_id: intent.event_id, slug } });
+      after(() => logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "student", actorId: student.id, severity: "warning", resourceType: "simulado_event_join_intents", resourceId: intent.id, metadata: { reason: "account_restricted", event_id: intent.event_id, slug } }));
       return NextResponse.json({ ok: false, message: "Não foi possível continuar sua inscrição por este link. Entre em contato com a equipe EstudoTOP." }, { status: 403 });
     } else if (profile?.role === "student" && profile.must_change_password === true) {
       // CASO C: conta existe, mas o aluno nunca concluiu a definição da

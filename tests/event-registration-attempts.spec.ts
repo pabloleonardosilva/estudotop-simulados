@@ -32,7 +32,7 @@ test.describe("1. Evento — primeira etapa passa a instrumentar a tentativa", (
     const source = read(EVENT_ROUTE);
     const emailErrorGuardIndex = source.indexOf('if (emailError) {');
     const trackingIndex = source.indexOf("startOrTouchEventRegistrationAttempt(supabase, { email, eventId: event.id })");
-    const finalReturnIndex = source.indexOf('state: "confirmation_email_sent"');
+    const finalReturnIndex = source.indexOf("return confirmationAccepted();", trackingIndex);
     expect(emailErrorGuardIndex).toBeGreaterThan(-1);
     expect(trackingIndex).toBeGreaterThan(emailErrorGuardIndex);
     expect(trackingIndex).toBeLessThan(finalReturnIndex);
@@ -49,9 +49,9 @@ test.describe("1. Evento — primeira etapa passa a instrumentar a tentativa", (
     expect(between).toContain("if (!existingStudent)");
   });
 
-  test("cooldown de reenvio (confirmation_pending) retorna antes de qualquer rastreamento — não duplica sinal", () => {
+  test("cooldown de reenvio (resposta pública neutra) retorna antes de qualquer rastreamento — não duplica sinal", () => {
     const source = read(EVENT_ROUTE);
-    const cooldownReturnIndex = source.indexOf('state: "confirmation_pending"');
+    const cooldownReturnIndex = source.indexOf("if (elapsedMs < RESEND_COOLDOWN_MS) return confirmationAccepted();");
     const trackingIndex = source.indexOf("startOrTouchEventRegistrationAttempt(supabase, { email, eventId: event.id })");
     expect(cooldownReturnIndex).toBeGreaterThan(-1);
     expect(cooldownReturnIndex).toBeLessThan(trackingIndex);

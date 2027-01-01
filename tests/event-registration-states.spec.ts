@@ -85,10 +85,11 @@ function harness(tables: Tables, options: { student?: Row | null; cookie?: strin
   const db = database(tables, options.onWrite);
   const mails: Row[] = [];
   const cookies: Record<string, string> = {};
+  const background: (() => unknown)[] = [];
   const NextResponse = { json: (body: unknown, init?: ResponseInit) => Object.assign(Response.json(body, init), { cookies: { set: (name: string, value: string) => { cookies[name] = value; }, delete: (name: string) => { cookies[name] = ""; } } }) };
   const events = load("lib/server/simuladoEvents.ts", { "@/lib/server/supabaseAdmin": { createSupabaseAdminClient: () => db } });
   const modules: Record<string, unknown> = {
-    "next/server": { NextResponse }, "next/headers": { cookies: async () => ({ get: () => options.cookie ? { value: options.cookie } : undefined }) },
+    "next/server": { NextResponse, after: (task: () => unknown) => { background.push(task); } }, "next/headers": { cookies: async () => ({ get: () => options.cookie ? { value: options.cookie } : undefined }) },
     resend: { Resend: class { emails = { send: async (mail: Row) => { mails.push(mail); return { error: null }; } }; } },
     "@/lib/server/supabaseAdmin": { createSupabaseAdminClient: () => db },
     "@/lib/server/simuladoEvents": events,
@@ -107,9 +108,12 @@ function harness(tables: Tables, options: { student?: Row | null; cookie?: strin
       studentAccountErrorResponse: () => ({ ok: false }),
     },
   };
+  // O e-mail de confirmação tem cobertura própria em tests/first-access.
+  modules["@/lib/server/eventEnrollment"] = load("lib/server/eventEnrollment.ts", modules);
   const route = (path: string) => load(path, modules);
   const call = async (path: string, method: string, body?: unknown, url = "http://localhost/api") => {
     const response = await route(path)[method](new Request(url, { method, headers: { Authorization: "Bearer t" }, body: body === undefined ? undefined : JSON.stringify(body) }), { params: Promise.resolve({ slug: "evento-x", id: "e" }) });
+    while (background.length) await background.shift()!();
     return { status: response.status as number, body: await response.json() };
   };
   return { db, mails, cookies, call, events, modules };

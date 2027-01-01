@@ -106,6 +106,25 @@ A tabela foi escolhida porque `system_activity_logs.actor_type` não aceita prof
 
 `password_recovery_completed` passou a informar, em `metadata.password_change_requirement_cleared`, se a troca obrigatória da senha temporária foi encerrada. Falha nessa etapa gera `system_error_logs` com origem `api.auth.reset_password.requirement`. Senha e token nunca são gravados.
 
+## Confirmação de inscrição em Evento (2027-01-01)
+
+Em `security_event_logs`, com `resource_type = simulado_event_participants` e o ID da inscrição:
+
+- `event_enrollment_email_sent`: aceito pelo provedor; não comprova entrega. `metadata.variant` é `login` ou `first_access`.
+- `event_enrollment_email_failed`: recusado ou com falha. O código do motivo fica em `system_error_logs`, origem `event_enrollment.confirmation_email`.
+- `event_enrollment_email_pending`: cadastro concluído, aguardando a criação da senha.
+- `event_first_access_link_sent` e `event_first_access_link_failed`: reenvio do link de primeira senha a quem já está inscrito. Motivo da falha em `system_error_logs`, origem `event_enrollment.first_access_link`.
+
+`actor_id` traz o ID do aluno em todos eles e é a base da espera de 60 s e do limite de 5 envios por hora.
+
+Estes registros também decidem o reenvio: sem `sent` e com `failed` ou `pending`, um novo pedido envia a confirmação. Apagá-los retira essa possibilidade e zera o limite da última hora.
+
+Em `first_access_rejected`, o motivo `password_already_set` indica link da inscrição usado depois de a senha já ter sido definida. No pedido de quem não tem conta, a falha de envio continua em `security_events`, evento `event_join_intent_send_failed`.
+
+Token, link, senha e e-mail nunca são gravados.
+
+`event_join_confirmation_rejected` passou a ser gravado depois da resposta com `after()`; antes, o encerramento da função podia descartar o registro.
+
 ## Eventos deliberadamente não instrumentados
 
 - Cada resposta, clique, filtro ou navegação de interface.

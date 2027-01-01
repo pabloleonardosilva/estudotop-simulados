@@ -122,12 +122,14 @@ for (const status of ["closed", "archived"]) test(`página pública ${status}: s
 
 for (const status of ["scheduled", "active"]) test(`página pública ${status} (inclusive reaberto): formulário normal`, async ({ page }) => {
   replies["GET /api/events/evento-x"] = info(status);
-  replies["POST /api/events/evento-x"] = { body: { ok: true, state: "confirmation_email_sent", message: "Enviado." } };
+  replies["POST /api/events/evento-x"] = { body: { ok: true, state: "confirmation_pending", message: "Recebido." } };
   await open(page, "/evento/evento-x");
   await expect(participant(page)).toHaveCount(0);
   await page.locator("input[type=email]").fill("aluno@example.com");
   await page.getByRole("button", { name: "Continuar" }).click();
   await expect(page.getByText("Confira seu e-mail")).toBeVisible();
+  await page.getByRole("button", { name: "Entrar na plataforma" }).click();
+  await expect.poll(() => nav(page)).toEqual(["/login?event=evento-x&participante=1"]);
 });
 
 test("Evento encerra com o formulário aberto: a página passa a mostrar o encerramento", async ({ page }) => {

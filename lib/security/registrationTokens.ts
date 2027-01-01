@@ -24,6 +24,11 @@ export function deriveHotmartFirstAccessToken(transactionId: string, userId: str
   return crypto.createHmac("sha256", getTokenSecret()).update(`hotmart-first-access:${transactionId}:${userId}`).digest("hex");
 }
 
+/** Derivado do ID do registro: permite reenviar o mesmo link sem guardar o token. */
+export function deriveEventFirstAccessToken(confirmationId: string) {
+  return crypto.createHmac("sha256", getTokenSecret()).update(`event-first-access:${confirmationId}`).digest("hex");
+}
+
 export function hashRegistrationValue(value: string) {
   return crypto.createHmac("sha256", getTokenSecret()).update(value).digest("hex");
 }

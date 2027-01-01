@@ -241,7 +241,7 @@ test("confirm-registration claims the code and never succeeds when first-access 
   const claimIndex = route.indexOf(".update({ used_at: claimedAt })");
   const accountIndex = route.indexOf("createStudentAccount", claimIndex);
   const tokenIndex = route.indexOf('purpose: "first_access"', accountIndex);
-  const participantIndex = route.indexOf('from("simulado_event_participants").upsert', tokenIndex);
+  const participantIndex = route.indexOf("await enrollStudentInEvent(supabase,", tokenIndex);
   const intentIndex = route.indexOf('from("simulado_event_join_intents").update({ consumed_at', participantIndex);
   expect(claimIndex).toBeGreaterThan(-1);
   expect(accountIndex).toBeGreaterThan(claimIndex);
@@ -283,7 +283,7 @@ test("a successful event resend keeps B and tells the user to use the latest lin
   const route = read("app/api/events/[slug]/route.ts");
   const replaceIndex = route.indexOf("intentId = replacedIntent.id;");
   const sendIndex = route.indexOf("emails.send({", replaceIndex);
-  const successIndex = route.indexOf('state: "confirmation_email_sent"', sendIndex);
+  const successIndex = route.indexOf("return confirmationAccepted();", sendIndex);
   expect(replaceIndex).toBeGreaterThan(-1);
   expect(sendIndex).toBeGreaterThan(replaceIndex);
   expect(successIndex).toBeGreaterThan(sendIndex);
@@ -307,7 +307,7 @@ test("an explicit resend failure conditionally restores A and confirms exactly o
 test("a concurrent resend conflict sends no second email", () => {
   const route = read("app/api/events/[slug]/route.ts");
   const conflictIndex = route.indexOf("if (!replacedIntent) {");
-  const pendingResponseIndex = route.indexOf('state: "confirmation_pending"', conflictIndex);
+  const pendingResponseIndex = route.indexOf("return confirmationAccepted();", conflictIndex);
   const sendIndex = route.indexOf("emails.send({", conflictIndex);
   expect(conflictIndex).toBeGreaterThan(-1);
   expect(pendingResponseIndex).toBeGreaterThan(conflictIndex);

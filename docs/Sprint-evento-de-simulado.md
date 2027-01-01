@@ -3326,3 +3326,44 @@ Causa, testes e limitações: `docs/Sprint-cadastro-alunos.md`, 31/12/2026.
 **Prévia da reconciliação de compradores** (`buyerReconciliation.ts`): usa o mesmo status efetivo da concessão. Com o Evento encerrado ou arquivado, a inserção fica bloqueada e a compra aparece em "Revisão necessária", com o motivo, em vez de "Pronto para inserir". Depois da reabertura, volta a "Pronto para inserir".
 
 **Testes:** `tests/event-registration-states.spec.ts` (rotas e processador reais, banco em memória) e `tests/event-registration-closed-ui.spec.ts` (telas reais, rede fictícia; exige build). Em `tests/event-detail-ui.spec.ts`, os dois testes de confirmação e avanço dos lembretes passaram a aguardar a gravação aparecer na tela antes de avançar o relógio simulado; o código dos lembretes não mudou.
+
+## 01/01/2027 — Inscrição direta e confirmação padrão (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+**Regra:** cadastro, inscrição e autenticação são independentes. Conta existente, ativa e elegível é vinculada ao Evento assim que o e-mail é informado na página pública, sem login, sem token de confirmação e mesmo sem senha definida. Autenticação só é exigida para entrar na área e fazer o Simulado. Substitui, para essas contas, a confirmação por link (CASOS B e C); os links antigos em circulação continuam funcionando.
+
+| Situação | Momento do vínculo | E-mail |
+|---|---|---|
+| Sem cadastro | Na confirmação do código (fluxo anterior, inalterado) | Confirmação padrão depois que a senha é definida |
+| Ativa, com senha | No pedido da página pública | Confirmação com acesso ao login, sem token |
+| Ativa, sem senha | No pedido da página pública | Confirmação com link de primeira senha (72 h, uso único) |
+| Já inscrita, com senha | Não muda | Nenhum |
+| Já inscrita, sem senha | Não muda | Link de primeiro acesso, com espera de 60 s e no máximo 5 envios por hora |
+| Autenticada | Ao abrir a página do Evento | Confirmação, só quando o vínculo é criado |
+| Incluída pelo Admin | Na inclusão | Confirmação |
+| Compra Hotmart | Na concessão | Um único e-mail: ver `docs/Sprint-integracao-hotmart.md` |
+| Pendente, inativa, bloqueada ou com perfil desativado | Não há vínculo | Fluxo anterior por link, que informa a restrição em particular ao titular |
+
+Conta ativa de aluno que também é professor ou admin é inscrita da mesma forma, sem mudar papel nem permissão. Antes, ela terminava em "Esqueci minha senha", sem inscrição.
+
+**E-mail** (`eventEnrollmentTemplate`, moldura `shell`): assunto `Inscrição confirmada — [Evento]`; nome, início, encerramento, questões e duração reais, no horário de Brasília. Dado inexistente não é exibido. Com senha, o botão leva a `/login?event=<slug>&participante=1`, endereço permanente que volta ao Evento.
+
+**Duplicidade:** só quem insere a linha (índice único `event_id, student_id`) envia a confirmação. O envio usa chave de idempotência do Resend, válida por 24 h, formada pela inscrição e pelo conteúdo. Não há garantia absoluta de envio único; aceitação pelo provedor não comprova entrega.
+
+**Falha de envio:** uma repetição imediata; depois, o vínculo permanece e a falha é registrada (`docs/SEGURANCA_LOGS_AUDITORIA.md`). Informar o e-mail de novo na página do Evento, passado um minuto, reenvia a confirmação.
+
+**Limite de reenvio:** 60 s de espera e 5 envios por hora por aluno, somando todos os Eventos e as tentativas com falha. Vale com ou sem senha. Sem acesso aos registros, nenhum reenvio sai. A primeira confirmação de cada inscrição não depende do limite.
+
+**Link de primeira senha:** pedidos públicos nunca invalidam links existentes do aluno, de qualquer origem. Enquanto o link da inscrição for válido por mais de uma hora, o reenvio leva o mesmo link, com a validade original; depois disso, é emitido outro. O token é derivado do ID do registro (`deriveEventFirstAccessToken`, mesmo mecanismo da Hotmart), e só o hash é guardado. Definir a senha encerra todos os links pendentes da conta. Se a senha já foi definida por outro caminho, o link da inscrição é recusado. Inscrições anteriores a esta Sprint não têm registro e nunca recebem confirmação retroativa.
+
+**Anti-enumeração:** `POST /api/events/[slug]` responde sempre HTTP 200 e `confirmation_pending`, com a mesma mensagem e no mínimo 1,2 s. O envio ocorre depois da resposta (`after()`): falha ou lentidão do provedor não aparecem para quem pediu, nem no conteúdo nem no tempo. Por isso a resposta não afirma que o e-mail foi enviado. Falhas do banco usam uma única mensagem de erro. `confirmation_email_sent` e a contagem de segundos deixaram de ser devolvidos.
+
+**Limitações:**
+
+- Durante uma queda do provedor, a página não informa a falha: orienta a pedir de novo se a mensagem não chegar.
+- Quem ainda não tem conta recebe um link de cadastro novo a cada pedido, e o anterior deixa de valer, como antes desta Sprint.
+- Se a senha for gravada, mas o encerramento do link falhar, repetir com o link da inscrição é recusado; a senha nova já funciona no login.
+- O pedido público não comprova a titularidade do e-mail. Por isso ele só cria a inscrição em Evento aberto e avisa o titular; senha e acesso não mudam.
+- Quem conclui o cadastro e abandona antes de criar a senha só recebe a confirmação ao informar o e-mail novamente.
+- Falha em inscrição feita por aluno conectado ou pelo Admin não tem repetição automática posterior.
+
+**Código:** `lib/server/eventEnrollment.ts`, `app/api/events/[slug]/route.ts`, `app/api/events/join/route.ts`, `app/api/auth/confirm-registration/route.ts`, `app/api/auth/first-access/route.ts`, `app/api/admin/events/[id]/participants/route.ts`. **Testes:** `tests/first-access/first-access.spec.ts`, seção "Inscrição direta".

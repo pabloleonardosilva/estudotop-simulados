@@ -292,3 +292,10 @@ Desde 01/01/2027, a senha definida nessa recuperação é a senha própria do al
 O link de primeiro acesso da compra ativa conta pendente, mas não reativa conta inativa ou bloqueada: nesses casos o Admin precisa reativá-la.
 
 **Dependência:** apagar esses registros de `hotmart_history` retira a recuperação dessas contas. Processador, webhook, compras, reembolsos, cancelamentos, Jornadas e dados históricos não foram alterados. Regra completa: `docs/Sprint-cadastro-alunos.md`, 31/12/2026.
+
+## 01/01/2027 — Confirmação de inscrição em Evento (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- Quando a compra cria a inscrição (`event_access_granted` em `hotmart_history`), o e-mail de acesso passa a usar o modelo padrão "Inscrição confirmada", com a referência à compra. Continua sendo um único e-mail por compra: claim, token derivado, chave de idempotência e recuperação automática não mudaram.
+- Conversão de inscrição manual em Hotmart, Jornadas e avisos de compra pendente mantêm os e-mails anteriores.
+- Na inserção de compradores históricos pelo Admin, a opção de enviar e-mail continua desmarcada por padrão. Sem ela, a inscrição é criada sem confirmação. Exceção aprovada pelo proprietário em 01/01/2027, para não haver envio retroativo em massa.
+- Pedidos públicos na página do Evento não invalidam o link de primeiro acesso da compra.
