@@ -4,6 +4,7 @@ import { logPasswordActivity } from "@/app/lib/server/studentActivityLog";
 import { logSystemError } from "@/app/lib/server/auditLogger";
 import { passwordPolicyError } from "@/lib/auth/passwordPolicy";
 import { getPasswordPolicyContext } from "@/lib/server/passwordPolicyContext";
+import { releaseStudentAfterPassword } from "@/lib/server/passwordActivation";
 
 export async function POST(request: Request) {
   try {
@@ -32,14 +33,19 @@ export async function POST(request: Request) {
 
     const { data: student } = await supabase
       .from("students")
-      .select("id, status")
+      .select("id, status, email_confirmed_at")
       .eq("id", userId)
       .maybeSingle();
 
     const isStudent = profile?.role === "student";
     const isProfessor = profile?.role === "professor";
-    if (!profile || (!isStudent && !isProfessor) || !profile.must_change_password || (isStudent && (!student || student.status === "blocked"))) {
-      return NextResponse.json({ ok: false, message: "Troca de senha nÃ£o autorizada para esta conta." }, { status: 403 });
+    // Cadastro manual nasce pendente com senha temporária enviada pelo próprio Admin:
+    // é essa autorização que ativa a conta. Cadastro público tem email_confirmed_at e
+    // continua pendente até a aprovação.
+    const pendingAuthorized = isStudent && student?.status === "pending" && !student.email_confirmed_at;
+    const notAllowed = () => NextResponse.json({ ok: false, message: "Troca de senha não autorizada para esta conta. Entre em contato com o suporte." }, { status: 403 });
+    if (!profile || (!isStudent && !isProfessor) || !profile.must_change_password || (isStudent && student?.status !== "active" && !pendingAuthorized)) {
+      return notAllowed();
     }
 
     const context = await getPasswordPolicyContext(supabase, userId, userData.user.email);
@@ -54,22 +60,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, code: "PASSWORD_UPDATE_FAILED", message: "Não foi possível atualizar sua senha. Tente novamente." }, { status: 400 });
     }
 
-    const { error: profileError } = await supabase
-      .from("profiles")
-      .update({ must_change_password: false, is_active: true })
-      .eq("id", userId);
+    const activation = isStudent ? await releaseStudentAfterPassword(supabase, userId, pendingAuthorized) : null;
+    if (activation?.outcome === "restricted") return notAllowed();
+    const { error: profileError } = activation
+      ? { error: activation.outcome === "failed" ? activation.error : null }
+      : await supabase.from("profiles").update({ must_change_password: false, is_active: true }).eq("id", userId);
 
     if (profileError) {
       void logSystemError({ source: "api.auth.complete_password_change", error: profileError, request });
       return NextResponse.json({ ok: false, code: "PASSWORD_UPDATE_PARTIAL", message: "A senha foi atualizada, mas não foi possível concluir a liberação do perfil. Entre em contato com o suporte." }, { status: 500 });
-    }
-
-    if (isStudent) {
-      const { error: studentError } = await supabase.from("students").update({ status: "active" }).eq("id", userId);
-      if (studentError) {
-        void logSystemError({ source: "api.auth.complete_password_change.student", error: studentError, request });
-        return NextResponse.json({ ok: false, code: "PASSWORD_UPDATE_PARTIAL", message: "A senha foi atualizada, mas não foi possível concluir a ativação da conta. Entre em contato com o suporte." }, { status: 500 });
-      }
     }
 
     // Registra no histórico do aluno que a senha provisória foi substituída

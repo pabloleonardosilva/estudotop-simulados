@@ -1,5 +1,83 @@
 # Sprint Cadastro de Alunos — Central de Tentativas Incompletas
 
+## 31/12/2026 — Primeiro acesso pelo link do Evento, recuperação de senha Hotmart e registro de recusas (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+### Defeito 1 — "link inválido ou expirado" logo após confirmar o e-mail
+
+**Quem era afetado:** aluno com conta e sem senha própria que se inscrevia em um Evento (CASO C de `POST /api/events/[slug]/confirm`).
+
+**Causa.** A página do Evento navega para `/primeiro-acesso?token=...` sem recarregar. O Next.js só atualiza o endereço do navegador depois de renderizar a página de destino. `/primeiro-acesso` lia `window.location` nessa renderização e guardava o token do Evento, não o de primeiro acesso. A API recusava corretamente. Abrir o link direto ou atualizar a página funcionava.
+
+**Evidência de que é anterior a 31/12.** Reproduzido em 3 de 3 tentativas nos deployments de 28/12 (`135047e`) e de 31/12 (`1e9a80c`), com chamadas interceptadas. A página não mudava desde 14/07/2026, e a correção das inscrições (`d22f8b4`) não alterou senha nem tokens.
+
+**Correção** (`app/primeiro-acesso/page.tsx`). O token vem de `useSearchParams()`, dentro de `Suspense`, sem espera artificial. Quando o token da URL muda, senha digitada, erro e conclusão são reiniciados. Sem token, o envio fica bloqueado. Geração, validade (72 h), uso único e consumo não mudaram.
+
+### Defeito 2 — conta Hotmart sem recuperação de senha
+
+**Causa.** A recuperação exigia `students.approved_at`, preenchido na aprovação do Admin e no cadastro por Evento, mas não em conta criada por compra. A resposta pública é única, então o aluno não recebia e-mail nem aviso.
+
+**Regra de elegibilidade vigente** (`lib/auth/passwordRecoveryPolicy.ts`, `lib/server/passwordRecoveryEligibility.ts`), válida ao pedir e ao usar o link. Todas as condições:
+
+1. `students.status = active`;
+2. `profiles.role = student` e `profiles.is_active = true`;
+3. prova de autorização: `approved_at` preenchido **ou** registro `student_created` com `actor_type = hotmart` em `hotmart_history`, gravado somente pelo processador de compras.
+
+**Por que não usar outros critérios:** `students.origin = "Hotmart"` também pode ser escolhido no cadastro manual do Admin, que exige aprovação; `status = active` sozinho não comprova aprovação.
+
+Pendentes, inativas, bloqueadas, excluídas e com perfil desativado continuam sem recuperação. Falha na consulta do histórico nega. Resposta única, limite de pedidos, validade de 30 minutos, uso único e política de senha não mudaram. O tratamento de `must_change_password` mudou em 01/01/2027 (abaixo).
+
+### Regra: senha e inscrição não autorizam a conta
+
+**Inscrever-se em um Evento ou definir uma senha nunca aprova, desbloqueia ou reativa uma conta existente.** A validação é feita no servidor, no momento do uso, e não só na emissão do link.
+
+| Situação | Link do Evento | Criar senha por link | Recuperar senha | Inscrição |
+|---|---|---|---|---|
+| Sem conta | Cadastro completo; nasce ativa | — | — | Sim |
+| Ativa com senha | Login | — | Se elegível | Sim |
+| Ativa sem senha | Primeira senha | Sim | Se elegível | Sim |
+| Pendente, inativa ou bloqueada, sem senha | Mensagem neutra, sem emitir link | Recusado como link inválido | Não | Não |
+| Pendente, inativa ou bloqueada, com senha | Login, que recusa | Recusado como link inválido | Não | Não |
+
+A conta só sai de "pendente" por autorização de quem pode concedê-la:
+
+- aprovação do Admin, ou matrícula em Jornada feita por ele;
+- cadastro manual do Admin: a senha temporária enviada por ele é a autorização, concluída em `/alterar-senha`. Cadastro público tem `email_confirmed_at` e continua pendente, mesmo com senha temporária reenviada;
+- compra Hotmart concedida: link com `metadata.source = hotmart`, emitido só pelo processador.
+
+Inativa e bloqueada só voltam pelo Admin. Depois da reativação, um link ainda válido volta a funcionar. "Redefinir senha", no painel, continua definindo a senha sem mudar a situação.
+
+**Implementação.** `lib/server/passwordActivation.ts` libera o perfil depois da senha e relê a situação: bloqueio feito durante a operação prevalece. Usado por `first-access` e `complete-password-change`. Também conferem a situação: `events/[slug]/confirm`, `events/join` (inclusive professor que também é aluno), `confirm-registration` e `confirm-invite`.
+
+**Efeito em compras:** aluno inativo ou bloqueado que compra pela Hotmart recebe o acesso comercial, mas só entra depois que o Admin reativar a conta.
+
+### Regra substituída: troca de senha depois da recuperação (01/01/2027)
+
+**Regra anterior, de 03/09/2026:** a recuperação nunca modificava `must_change_password`. Quem ainda tinha senha temporária recuperava a senha e era obrigado a criar outra no login.
+
+**Regra vigente:** concluída a recuperação por link válido, a senha definida é a senha própria do aluno e a exigência de trocar a temporária é encerrada. A troca por `/alterar-senha` continua valendo para quem entra com senha temporária do Admin.
+
+- **Quando muda:** só depois de a senha ser gravada e o link ser marcado como usado. Pedido, emissão, abertura, link inválido, expirado ou usado e falha ao gravar a senha não alteram o indicador.
+- **O que não muda:** `students.status`, `profiles.is_active` e papel. A atualização exige perfil de aluno ativo e não aprova, desbloqueia nem reativa.
+- **Falha intermediária:** se a conclusão do link ou a atualização do perfil falhar, a exigência permanece e o aluno troca a senha no login, como antes. A falha vai para `system_error_logs`.
+- **Ação do Admin durante a recuperação:** a atualização só vale se `profiles.updated_at` não mudou desde antes da troca. Senha temporária, bloqueio ou inativação feitos nesse intervalo prevalecem.
+- **Fora da regra:** definição de senha por sessão (callbacks antigos do Supabase), porque uma sessão aberta com senha temporária não comprova a recuperação. Professores não mudam.
+
+Implementação: `app/api/auth/reset-password/route.ts`. O teste de `tests/password-recovery` que protegia a regra anterior passou a proteger esta.
+
+### Registro das recusas
+
+`POST /api/auth/first-access` registra `first_access_rejected` depois da resposta. Categorias e limites em `docs/SEGURANCA_LOGS_AUDITORIA.md`. A resposta ao usuário continua idêntica em todos os casos de token recusado.
+
+### Testes
+
+`tests/first-access/first-access.spec.ts` (exige `npm run build`): navegador real, desktop e celular, com as rotas reais sobre banco em memória. Cobre o fluxo do link do Evento até a inscrição por tipo de conta, abertura direta, atualização, nova aba, histórico, tokens recusados, limite de registros e recuperação por origem e situação, chamadas diretas à API por situação cadastral, bloqueio durante a operação e ações do Admin. O servidor de teste não resolve endereços externos. Cobre também a recuperação até o login sem segunda troca, falhas em cada etapa e ação simultânea do Admin. Sobre `1e9a80c`, 64 dos 98 testes falham.
+
+### Limitações
+
+- Página aberta antes da publicação mantém o código antigo até ser recarregada.
+- `used_at` marca tanto link usado quanto link substituído por um mais novo; os dois aparecem como `consumed`.
+- Conta ativa sem `approved_at` e sem histórico de compra continua sem recuperação; o Admin usa "Redefinir senha".
+
 ## 23/12/2026 — Exclusão definitiva de aluno: regra vigente
 
 A regra de produto confirmada é: **o Admin pode excluir definitivamente um aluno mesmo quando ele possui histórico, desde que passe pela confirmação reforçada de exclusão total.** A exclusão remove os dados operacionais do aluno e preserva somente o que a política manda preservar. Detalhamento técnico em `docs/INDICE_FUNCOES_SISTEMA.md`, seção 10.–1. A regra fica centralizada em `lib/server/studentDeletion.ts`.

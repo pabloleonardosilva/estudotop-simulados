@@ -47,8 +47,23 @@ test("password update endpoint rechecks approval before changing Auth", () => {
   expect(eligibilityIndex).toBeGreaterThan(-1);
   expect(updateIndex).toBeGreaterThan(eligibilityIndex);
   expect(route).toContain("PASSWORD_RECOVERY_NOT_ALLOWED");
-  expect(route).not.toContain("must_change_password:");
   expect(route).not.toContain('status: "active"');
+  expect(route).not.toContain("is_active: true");
+});
+
+// Substitui, por decisão de 01/01/2027, a regra de 03/09/2026 de nunca tocar o indicador.
+test("only a concluded private recovery ends the temporary password requirement", () => {
+  const route = read("app/api/auth/reset-password/route.ts");
+  const writes = [...route.matchAll(/must_change_password:/g)];
+  expect(writes).toHaveLength(1);
+  const clear = route.indexOf(".update({ must_change_password: false })");
+  expect(clear).toBe(writes[0].index! - ".update({ ".length);
+  expect(clear).toBeGreaterThan(route.indexOf('supabase.rpc("complete_password_recovery_request"'));
+  expect(clear).toBeLessThan(route.indexOf("export async function POST"));
+  expect(route).toContain("profileBefore?.must_change_password && !completeError && completed === true");
+  expect(route).toContain('.eq("updated_at", profileBefore.updated_at)');
+  expect(read("app/api/auth/forgot-password/route.ts")).not.toContain("must_change_password");
+  expect(read("app/redefinir-senha/page.tsx")).not.toContain("must_change_password");
 });
 
 test("reset page processes every supported recovery callback before submitting", () => {

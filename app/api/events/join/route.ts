@@ -68,6 +68,10 @@ export async function POST(request: Request) {
       eventId: intent.event_id,
     });
     if (!ensured.ok) return NextResponse.json({ ok: false, message: "Não foi possível confirmar sua participação." }, { status: 500 });
+    // Quem já tinha cadastro de aluno restrito foi recusado por getStudentFromRequest:
+    // o papel de professor não contorna a restrição.
+    const { data: ensuredStudent } = await supabase.from("students").select("status").eq("id", extendedIdentity.userId).maybeSingle();
+    if (ensuredStudent?.status !== "active") return NextResponse.json({ ok: false, message: "Não foi possível confirmar sua participação." }, { status: 403 });
     if (!ensured.alreadyExisted) {
       void logSecurityEvent({
         event: "student_identity_extended",

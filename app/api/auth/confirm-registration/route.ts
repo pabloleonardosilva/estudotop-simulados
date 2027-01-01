@@ -250,6 +250,13 @@ export async function POST(request: Request) {
     }
 
     if (eventSignup && eventId) {
+      // createStudentAccount pode devolver um cadastro que já existia: este fluxo só
+      // conclui conta ativa, nunca libera uma pendente, inativa ou bloqueada.
+      const { data: signedUpStudent } = await supabase.from("students").select("status").eq("id", userId).maybeSingle();
+      if (signedUpStudent?.status !== "active") {
+        return NextResponse.json({ ok: false, message: "Este e-mail já foi confirmado anteriormente." }, { status: 409 });
+      }
+
       // Cadastro originado por Evento define a senha imediatamente na própria
       // experiência, sem um terceiro e-mail. O token reutiliza exatamente o
       // mecanismo seguro de primeiro acesso (mesma tabela/propósito consumido

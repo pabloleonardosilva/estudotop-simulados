@@ -282,3 +282,13 @@ O resultado da consulta não muda (continua `remote_rejected`); o navegador não
 `grantEvent` passou a usar `effectiveEventStatus()` em vez do `status` gravado. Compra aprovada após o término por horário fica em `pending_destination` imediatamente, sem esperar a rotina diária, e pode ser reprocessada se o Evento for reaberto. A prévia da reconciliação de compradores usa a mesma regra: Evento fechado aparece em "Revisão necessária" e não pode ser selecionado. Jornadas, reembolsos, cancelamentos, produtos e webhooks não mudaram. Detalhes em `docs/Sprint-evento-de-simulado.md`, 31/12/2026.
 
 **Limitação residual:** a lista de destinos para vincular um produto (`app/admin/configuracoes/hotmart/page-client.tsx`) ainda filtra Eventos pelo status gravado. Um Evento já encerrado por horário pode aparecer nela até a rotina diária (08:00 UTC). O efeito se limita a permitir criar o vínculo: a prévia e a concessão usam o status efetivo e não dão acesso.
+
+## 31/12/2026 — Recuperação de senha para contas criadas por compra (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+Contas criadas pelo processador nascem ativas, sem `approved_at`, e por isso não conseguiam usar "Esqueci minha senha". A elegibilidade passou a aceitar, como prova de autorização, o registro `student_created` com `actor_type = hotmart` em `hotmart_history`. `students.origin` não é usado, porque o cadastro manual também permite "Hotmart".
+
+Desde 01/01/2027, a senha definida nessa recuperação é a senha própria do aluno: quem ainda não tinha concluído o primeiro acesso não precisa criar outra no login.
+
+O link de primeiro acesso da compra ativa conta pendente, mas não reativa conta inativa ou bloqueada: nesses casos o Admin precisa reativá-la.
+
+**Dependência:** apagar esses registros de `hotmart_history` retira a recuperação dessas contas. Processador, webhook, compras, reembolsos, cancelamentos, Jornadas e dados históricos não foram alterados. Regra completa: `docs/Sprint-cadastro-alunos.md`, 31/12/2026.

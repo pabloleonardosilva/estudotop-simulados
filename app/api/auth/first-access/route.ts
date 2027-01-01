@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { emailActionTokenHashCandidates } from "@/lib/security/registrationTokens";
-import { logSystemError } from "@/app/lib/server/auditLogger";
+import { getRequestContext, logSecurityEvent, logSystemError } from "@/app/lib/server/auditLogger";
 import { passwordPolicyError } from "@/lib/auth/passwordPolicy";
 import { getPasswordPolicyContext } from "@/lib/server/passwordPolicyContext";
+import { releaseStudentAfterPassword } from "@/lib/server/passwordActivation";
 import { logPasswordActivity } from "@/app/lib/server/studentActivityLog";
 
 type FirstAccessPayload = {
@@ -15,6 +16,62 @@ type FirstAccessPayload = {
 
 export const FIRST_ACCESS_COOKIE = "estudotop_first_access";
 export const FIRST_ACCESS_COOKIE_PATH = "/api/auth/first-access";
+
+const REFUSAL_EVENT = "first_access_rejected";
+const REFUSAL_WINDOW_MS = 10 * 60_000;
+const MAX_REFUSALS_PER_IP = 10;
+const MAX_REFUSALS_TOTAL = 100;
+
+type Refusal = { reason?: string; token?: string; userId?: string; confirmationId?: string };
+
+// Executa depois da resposta: o motivo nunca chega ao cliente (nem pelo tempo de
+// resposta) e uma falha aqui não afeta o fluxo. O token nunca é registrado.
+async function auditRefusal(request: Request, refusal: Refusal) {
+  try {
+    const supabase = createSupabaseAdminClient();
+    const { data: recent, error: recentError } = await supabase
+      .from("security_event_logs")
+      .select("ip_address")
+      .eq("event", REFUSAL_EVENT)
+      .gt("created_at", new Date(Date.now() - REFUSAL_WINDOW_MS).toISOString())
+      .limit(MAX_REFUSALS_TOTAL);
+    const ip = getRequestContext(request).ip_address;
+    if (recentError || !recent || recent.length >= MAX_REFUSALS_TOTAL || recent.filter((row) => row.ip_address === ip).length >= MAX_REFUSALS_PER_IP) return;
+
+    let { reason, userId, confirmationId } = refusal;
+    let operation = "first_access";
+    if (!reason) {
+      const { data: found, error } = await supabase
+        .from("student_registration_confirmations")
+        .select("id,user_id,purpose,used_at,expires_at,metadata")
+        .in("token_hash", emailActionTokenHashCandidates(refusal.token || ""))
+        .limit(1)
+        .maybeSingle();
+      userId = found?.user_id ?? undefined;
+      confirmationId = found?.id;
+      if (found?.metadata?.preserve_account_status === true) operation = "admin_password_reset";
+      if (error) reason = "lookup_failed";
+      else if (!found) reason = /^[0-9a-f]{64}$/i.test(refusal.token || "") ? "not_found" : "malformed";
+      else if (found.purpose !== "first_access") reason = "wrong_purpose";
+      else if (found.used_at) reason = "consumed";
+      else if (new Date(found.expires_at).getTime() <= Date.now()) reason = "expired";
+      else reason = found.user_id ? "lookup_failed" : "account_missing";
+    }
+
+    await logSecurityEvent({
+      event: REFUSAL_EVENT,
+      actorType: userId ? "student" : "system",
+      actorId: userId,
+      resourceType: confirmationId ? "student_registration_confirmations" : null,
+      resourceId: confirmationId,
+      severity: reason === "password_policy" ? "info" : "warning",
+      metadata: { operation, reason },
+      request,
+    });
+  } catch {
+    // Auditoria é auxiliar: nunca interfere na criação da senha.
+  }
+}
 
 export async function GET() {
   const cookieStore = await cookies();
@@ -45,6 +102,7 @@ export async function POST(request: Request) {
     const token = bodyToken || cookieStore.get(FIRST_ACCESS_COOKIE)?.value || "";
 
     if (!token) {
+      after(() => auditRefusal(request, { reason: "missing" }));
       return NextResponse.json({ ok: false, code: "PASSWORD_TOKEN_INVALID", message: "O link de criação ou redefinição de senha é inválido ou expirou." }, { status: 400 });
     }
 
@@ -61,15 +119,36 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (error || !confirmation?.user_id) {
+      after(() => auditRefusal(request, { token }));
       return NextResponse.json(
         { ok: false, code: "PASSWORD_TOKEN_INVALID", message: "O link de criação ou redefinição de senha é inválido ou expirou." },
         { status: 400 }
       );
     }
 
+    // A situação é conferida no uso, não só na emissão: o link pode ser anterior a um
+    // bloqueio. A redefinição pedida pelo Admin não altera a situação cadastral e, por
+    // isso, continua valendo para qualquer conta.
+    const preserveAccountStatus = confirmation.metadata?.preserve_account_status === true;
+    let pendingAuthorized = false;
+    const refuseAccount = (reason: string) => {
+      after(() => auditRefusal(request, { reason, userId: confirmation.user_id, confirmationId: confirmation.id }));
+      return NextResponse.json({ ok: false, code: "PASSWORD_TOKEN_INVALID", message: "O link de criação ou redefinição de senha é inválido ou expirou." }, { status: 400 });
+    };
+    if (!preserveAccountStatus) {
+      const { data: student, error: studentError } = await supabase.from("students").select("status").eq("id", confirmation.user_id).maybeSingle();
+      if (studentError) return refuseAccount("lookup_failed");
+      if (!student) return refuseAccount("account_missing");
+      // Quem autoriza a conta pendente é a compra concedida: só o processador da
+      // Hotmart emite link com esta origem.
+      pendingAuthorized = student.status === "pending" && confirmation.metadata?.source === "hotmart";
+      if (student.status !== "active" && !pendingAuthorized) return refuseAccount("account_restricted");
+    }
+
     const context = await getPasswordPolicyContext(supabase, confirmation.user_id, confirmation.email);
     const policyError = passwordPolicyError(password || "", confirmPassword, context);
     if (policyError) {
+      after(() => auditRefusal(request, { reason: "password_policy", userId: confirmation.user_id, confirmationId: confirmation.id }));
       return NextResponse.json({ ok: false, ...policyError, field: "password" }, { status: 400 });
     }
 
@@ -83,29 +162,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, code: "PASSWORD_UPDATE_FAILED", message: "Não foi possível atualizar sua senha. Tente novamente." }, { status: 400 });
     }
 
-    const preserveAccountStatus = confirmation.metadata?.preserve_account_status === true;
-    const profileUpdate = preserveAccountStatus
-      ? { must_change_password: false }
-      : { must_change_password: false, is_active: true };
-
-    const { error: profileError } = await supabase
-      .from("profiles")
-      .update(profileUpdate)
-      .eq("id", confirmation.user_id);
-
-    if (profileError) {
-      void logSystemError({ source: "api.auth.first_access", error: profileError, request });
-      return NextResponse.json({ ok: false, code: "PASSWORD_UPDATED_POST_STEP_FAILED", password_updated: true, message: "Sua senha foi atualizada, mas não foi possível concluir a liberação do acesso. Tente concluir novamente." }, { status: 500 });
-    }
-
-    if (!preserveAccountStatus) {
-      const { error: studentError } = await supabase
-        .from("students")
-        .update({ status: "active" })
-        .eq("id", confirmation.user_id);
-
-      if (studentError) {
-        void logSystemError({ source: "api.auth.first_access", error: studentError, request });
+    if (preserveAccountStatus) {
+      const { error: profileError } = await supabase.from("profiles").update({ must_change_password: false }).eq("id", confirmation.user_id);
+      if (profileError) {
+        void logSystemError({ source: "api.auth.first_access", error: profileError, request });
+        return NextResponse.json({ ok: false, code: "PASSWORD_UPDATED_POST_STEP_FAILED", password_updated: true, message: "Sua senha foi atualizada, mas não foi possível concluir a liberação do acesso. Tente concluir novamente." }, { status: 500 });
+      }
+    } else {
+      const activation = await releaseStudentAfterPassword(supabase, confirmation.user_id, pendingAuthorized);
+      if (activation.outcome === "restricted") return refuseAccount("account_restricted");
+      if (activation.outcome === "failed") {
+        void logSystemError({ source: "api.auth.first_access", error: activation.error, request });
         return NextResponse.json({ ok: false, code: "PASSWORD_UPDATED_POST_STEP_FAILED", password_updated: true, message: "Sua senha foi atualizada, mas não foi possível concluir a ativação do acesso. Tente concluir novamente." }, { status: 500 });
       }
     }

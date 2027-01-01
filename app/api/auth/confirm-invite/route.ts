@@ -42,7 +42,8 @@ export async function POST(request: Request) {
     const desiredStatus = confirmation.desired_status || "active";
     const now = new Date().toISOString();
 
-    const { error: studentError } = await supabase
+    // O convite nunca reativa conta inativada ou bloqueada depois do envio.
+    const { data: invitedStudent, error: studentError } = await supabase
       .from("students")
       .update({
         status: desiredStatus,
@@ -51,11 +52,21 @@ export async function POST(request: Request) {
         welcome_email_sent_at: now,
         welcome_email_error: null,
       })
-      .eq("id", confirmation.user_id);
+      .eq("id", confirmation.user_id)
+      .in("status", ["pending", "active"])
+      .select("id")
+      .maybeSingle();
 
     if (studentError) {
       void logSystemError({ source: "api.auth.confirm_invite", error: studentError, request });
       return NextResponse.json({ ok: false, message: "Não foi possível confirmar o convite." }, { status: 400 });
+    }
+
+    if (!invitedStudent) {
+      return NextResponse.json(
+        { ok: false, message: "Link inválido ou expirado. Solicite um novo envio à equipe EstudoTOP." },
+        { status: 400 }
+      );
     }
 
     const { error: profileError } = await supabase

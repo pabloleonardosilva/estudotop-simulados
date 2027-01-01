@@ -1,5 +1,19 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 31/12/2026 — Primeiro acesso, inscrição em Eventos e recuperação de senha (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+- **Causas:** (1) `/primeiro-acesso` lia o token em `window.location` durante a navegação interna, quando o endereço ainda era o do Evento, e enviava o token do Evento; (2) a recuperação de senha exigia `students.approved_at`, que contas criadas por compra Hotmart nunca recebem.
+- **Anterior a 31/12:** o primeiro defeito foi reproduzido nos deployments de 28/12 (`135047e`) e de 31/12 (`1e9a80c`). A página não mudava desde 14/07/2026.
+- **Entrega:** token lido por `useSearchParams()`; recuperação liberada para conta ativa criada por compra Hotmart comprovada; recusas de primeiro acesso registradas em `security_event_logs`; inscrição e definição de senha deixam de aprovar, desbloquear ou reativar conta existente, com validação no servidor; recuperação concluída encerra a troca obrigatória da senha temporária.
+- **Regra substituída em 01/01/2027:** a de 03/09/2026, pela qual a recuperação nunca modificava `must_change_password` (`docs/Sprint-cadastro-alunos.md`).
+- **Banco:** Nenhuma migration foi criada ou alterada nesta Sprint. Nenhum dado de conta foi modificado.
+- **Validação:** TypeScript, ESLint, build e `git diff --check` sem erros. `tests/first-access`: 98 aprovados. A mesma suíte sobre `1e9a80c`: 64 falhas e 34 aprovados. Regressão focal: 208 aprovados, mais `scripts/test-hotmart-unit.cjs`.
+- **Suítes excluídas da execução local, agora executadas:** `tests/password-policy` (12) e `tests/student-account-integrity` (14), aprovadas com configuração temporária, credenciais fictícias e rede externa bloqueada. Nenhuma delas usa banco; `playwright.config.ts` não mudou.
+- **Pendências:** homologação do proprietário com contas de teste.
+- **Deploy:** automático pela Vercel a partir do push. O resultado fica no status do commit no GitHub e no relatório de fechamento; este registro, anterior ao push, não o comprova.
+- **Rollback:** promover na Vercel o deployment de `1e9a80c` ou reverter o commit; não envolve banco. Exige autorização.
+- **Detalhes:** `docs/Sprint-cadastro-alunos.md`, 31/12/2026.
+
 ## 31/12/2026 — Fechamento das Sprints de 30 e 31/12/2026 (commits e push único para `main` autorizados)
 
 - **Escopo:** as nove entregas descritas abaixo, sobre a base `135047e`: seleção e criação de questões no Simulado; preview do Evento e Coruja animada; Central e gerenciamento de Eventos; contato individual; lembretes e histórico; inscrições e Hotmart.
@@ -17,6 +31,7 @@
   - a lista de destinos para vincular produto Hotmart ainda usa o status gravado (`docs/Sprint-integracao-hotmart.md`, 31/12/2026);
   - o preview ainda difere da execução real nos pontos listados em `docs/Sprint-simulados.md`, 30/12/2026.
 - **Deploy:** automático pela Vercel a partir do push. O resultado fica no status do commit no GitHub (contexto "Vercel") e no relatório de fechamento; este registro, anterior ao push, não o comprova.
+- **Resultado do deploy (registrado depois do push):** commit `1e9a80c`, status Vercel "Deployment has completed" às 09:13 (Brasília), ambiente Production. O domínio oficial serve o mesmo build, com JavaScript idêntico em 13 páginas comparadas, e as páginas públicas responderam 200.
 - **Risco considerado:** publicação com Evento em andamento. Rotas do aluno, correção, cronômetro e regras de liberação não mudaram; em `/meus-simulados/[id]`, a única alteração é a palavra `export`.
 - **Rollback:** promover na Vercel o deployment de `135047e` ou reverter os commits; não envolve banco. Exige autorização.
 
@@ -1734,12 +1749,12 @@ Escopo previsto:
 ### Recuperação pública de senha via Resend — 2026-09-03
 
 - [x] `/esqueci-senha` usa `POST /api/auth/forgot-password`, sem chamada direta ao Supabase Auth no navegador e sem depender de `resetPasswordForEmail()`/SMTP do Supabase para entrega.
-- [x] O envio só ocorre para aluno `active`, com `approved_at`, perfil `student` e perfil ativo; pendentes e contas incompatíveis não recebem link.
+- [x] O envio só ocorre para aluno `active`, com `approved_at`, perfil `student` e perfil ativo; pendentes e contas incompatíveis não recebem link. **Atualizado em 31/12/2026 (local):** conta criada por compra Hotmart comprovada dispensa `approved_at`; as demais exigências valem igualmente.
 - [x] A resposta pública é genérica para não revelar se uma conta existe ou está pendente.
 - [x] Token próprio de 256 bits, hash único, validade de 30 minutos, uso único e URL canônica `${NEXT_PUBLIC_APP_URL}/redefinir-senha?token=...`; o token puro existe somente no request/e-mail.
 - [x] `password_recovery_requests` e RPCs server-only aplicam cooldown persistente de 60 segundos, limite de 5 pedidos por hora, token anterior encerrado, claim atômico e lease fail-closed de 5 minutos. Migration criada em `supabase/migrations/20260903120000_create_password_recovery_requests.sql`, aplicada manualmente no Supabase e validada em banco (tabela, constraints, 7 índices, 6 RPCs, RLS e grants conferidos).
 - [x] Resend usa o shell institucional, `EstudoTOP <estudotop@estudotop.com.br>` e reply-to oficial. O pedido só aceita claim depois de `email_sent_at`; falha de envio marca `failed`.
-- [x] `POST /api/auth/reset-password` revalida elegibilidade e política de senha, altera a credencial via Auth Admin, marca o token usado depois do sucesso e não modifica status, ativação ou `must_change_password`.
+- [x] `POST /api/auth/reset-password` revalida elegibilidade e política de senha, altera a credencial via Auth Admin, marca o token usado depois do sucesso e não modifica status, ativação ou `must_change_password`. **Substituído em 01/01/2027:** a recuperação concluída por link encerra `must_change_password`; status e ativação continuam intocados.
 - [x] Compatibilidade de transição preservada para callbacks Supabase (`code` PKCE, `token_hash`, hash implícito e evento `PASSWORD_RECOVERY`). Reset Admin, first access, cadastro e Evento mantêm seus fluxos próprios.
 - [x] Logs sanitizados diferenciam solicitação, elegibilidade, rate limit, envio, falha, token inválido e conclusão sem armazenar token, senha, link completo, e-mail ou IP bruto.
 - [x] Cobertura específica atualizada em `tests/password-recovery/password-recovery.spec.ts`.

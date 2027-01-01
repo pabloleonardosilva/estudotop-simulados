@@ -81,6 +81,31 @@ A tabela foi escolhida porque `system_activity_logs.actor_type` não aceita prof
 - Os registros sobrevivem à exclusão definitiva do aluno, com o `student_id`, como os demais logs.
 - Antes de criar uma rotina de expurgo, decidir se esses eventos ficam de fora ou migram para tabela própria.
 
+## Recusas no primeiro acesso (2026-12-31)
+
+`POST /api/auth/first-access` grava `first_access_rejected` em `security_event_logs`, com data/hora, conta (`actor_id`) e link (`resource_id`) quando conhecidos, IP e user-agent. Em `metadata`: `operation` (`first_access` ou `admin_password_reset`) e `reason`:
+
+| `reason` | Significado |
+|---|---|
+| `missing` | Token ausente |
+| `malformed`, `not_found`, `wrong_purpose` | Token inválido: formato, inexistente ou de outra finalidade |
+| `expired` | Prazo vencido |
+| `consumed` | Já utilizado ou substituído por link mais novo |
+| `account_missing` | Link sem conta associada |
+| `account_restricted` | Link válido de conta pendente, inativa ou bloqueada |
+| `password_policy` | Link válido, senha fora da política (severidade `info`) |
+| `lookup_failed` | Falha ao consultar o link |
+
+- **Nunca gravados:** token (inteiro, parcial ou hash), senha, link e e-mail.
+- **Sem enumeração:** o registro ocorre depois da resposta (`after`), que é idêntica para todo token recusado.
+- **Volume:** em 10 minutos, até 10 registros por IP e 100 no total, contados na própria tabela. O limite é do registro, não das tentativas, e é aproximado sob concorrência.
+- **Falha no registro** não altera a resposta nem impede a criação da senha.
+- **No link do Evento**, a mesma situação grava `event_join_confirmation_rejected` com `reason = account_restricted`.
+
+## Recuperação de senha concluída (2027-01-01)
+
+`password_recovery_completed` passou a informar, em `metadata.password_change_requirement_cleared`, se a troca obrigatória da senha temporária foi encerrada. Falha nessa etapa gera `system_error_logs` com origem `api.auth.reset_password.requirement`. Senha e token nunca são gravados.
+
 ## Eventos deliberadamente não instrumentados
 
 - Cada resposta, clique, filtro ou navegação de interface.

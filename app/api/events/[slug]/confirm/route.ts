@@ -44,7 +44,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   // conta está pronta para /login — só profiles.must_change_password=false
   // prova isso (só vira false depois que o aluno efetivamente define a
   // própria senha em POST /api/auth/first-access).
-  const { data: student } = await supabase.from("students").select("id,name,email").eq("email", intent.email).maybeSingle();
+  const { data: student } = await supabase.from("students").select("id,name,email,status").eq("email", intent.email).maybeSingle();
 
   let next = `/cadastro?event=${encodeURIComponent(slug)}&email=${encodeURIComponent(intent.email)}`;
   let message = "E-mail confirmado. Continue seu cadastro.";
@@ -56,6 +56,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
       // CASO B: conta efetivamente concluída — senha própria já definida.
       next = `/login?event=${encodeURIComponent(slug)}`;
       message = "Já existe uma conta EstudoTOP para este e-mail.";
+    } else if (profile?.role === "student" && profile.must_change_password === true && student.status !== "active") {
+      // Pendente, inativa ou bloqueada: inscrever-se ou definir senha não aprova nem
+      // reativa conta. Nenhum token é emitido ou invalidado.
+      void logSecurityEvent({ event: "event_join_confirmation_rejected", actorType: "student", actorId: student.id, severity: "warning", resourceType: "simulado_event_join_intents", resourceId: intent.id, metadata: { reason: "account_restricted", event_id: intent.event_id, slug } });
+      return NextResponse.json({ ok: false, message: "Não foi possível continuar sua inscrição por este link. Entre em contato com a equipe EstudoTOP." }, { status: 403 });
     } else if (profile?.role === "student" && profile.must_change_password === true) {
       // CASO C: conta existe, mas o aluno nunca concluiu a definição da
       // própria senha (ex.: abandonou depois do código, antes de "Crie sua

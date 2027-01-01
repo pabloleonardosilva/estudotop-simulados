@@ -17,7 +17,24 @@ export async function getApprovedStudentForPasswordRecovery(supabase: SupabaseCl
     .select("id, role, is_active")
     .eq("id", student.id)
     .maybeSingle();
-  if (profileError || !isApprovedStudentForPasswordRecovery(student, profile)) return null;
+  if (profileError) return null;
+
+  // Contas criadas por compra Hotmart nascem ativas, sem approved_at. A prova é o
+  // histórico gravado pelo processador: students.origin também pode ser "Hotmart" em
+  // cadastro manual, que continua exigindo aprovação.
+  let createdByHotmartPurchase = false;
+  if (student.status === "active" && !student.approved_at) {
+    const { data: creation } = await supabase
+      .from("hotmart_history")
+      .select("id")
+      .eq("student_id", student.id)
+      .eq("action", "student_created")
+      .eq("actor_type", "hotmart")
+      .limit(1)
+      .maybeSingle();
+    createdByHotmartPurchase = Boolean(creation);
+  }
+  if (!isApprovedStudentForPasswordRecovery(student, profile, createdByHotmartPurchase)) return null;
 
   return student;
 }

@@ -80,6 +80,12 @@ async function resetWithPrivateToken(request: Request, payload: ResetPasswordPay
     return NextResponse.json({ ok: false, code: "PASSWORD_TOKEN_INVALID", message: INVALID_RECOVERY_LINK }, { status: 400 });
   }
 
+  // Versão do perfil antes da troca: se o Admin emitir senha temporária, bloquear ou
+  // inativar a conta durante a operação, a exigência de troca é mantida.
+  const { data: profileBefore } = approvedStudent
+    ? await supabase.from("profiles").select("must_change_password,updated_at").eq("id", recovery.user_id).maybeSingle()
+    : { data: null };
+
   const { error: updateError } = await supabase.auth.admin.updateUserById(recovery.user_id, { password: payload.password });
   if (updateError) {
     const { error: releaseError } = await supabase.rpc("release_password_recovery_claim", { p_request_id: recovery.id, p_claim_id: claimId });
@@ -109,6 +115,24 @@ async function resetWithPrivateToken(request: Request, payload: ResetPasswordPay
     });
   }
 
+  // A senha recuperada é a senha própria do aluno. Em falha, a exigência permanece e o
+  // aluno troca a senha em /alterar-senha: nunca há liberação a mais.
+  let requirementCleared = false;
+  if (profileBefore?.must_change_password && !completeError && completed === true) {
+    const { data: cleared, error: clearError } = await supabase
+      .from("profiles")
+      .update({ must_change_password: false })
+      .eq("id", recovery.user_id)
+      .eq("role", "student")
+      .eq("is_active", true)
+      .eq("updated_at", profileBefore.updated_at)
+      .select("id");
+    requirementCleared = !clearError && Boolean(cleared?.length);
+    if (clearError) {
+      void logSystemError({ source: "api.auth.reset_password.requirement", error: new Error(clearError.message), request, metadata: { request_id: recovery.id, user_id: recovery.user_id, auth_password_updated: true } });
+    }
+  }
+
   if (approvedStudent) {
     await logPasswordActivity({
       supabase,
@@ -126,7 +150,7 @@ async function resetWithPrivateToken(request: Request, payload: ResetPasswordPay
     resourceType: "password_recovery_request",
     resourceId: recovery.id,
     severity: completeError || completed !== true ? "critical" : "info",
-    metadata: { completion_persisted: !completeError && completed === true },
+    metadata: { completion_persisted: !completeError && completed === true, password_change_requirement_cleared: requirementCleared },
   });
 
   return NextResponse.json({ ok: true, message: "Senha alterada com sucesso." });

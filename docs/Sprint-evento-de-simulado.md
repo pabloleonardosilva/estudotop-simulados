@@ -3285,6 +3285,30 @@ Os três últimos casos isolam o COOP como causa. Ele é definido pelo WhatsApp 
 
 ---
 
+## 31/12/2026 — Link do Evento para aluno que ainda não criou senha (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
+
+O CASO C (conta existente, senha ainda não definida) terminava em "link inválido ou expirado", porque `/primeiro-acesso` enviava o token do Evento no lugar do token de primeiro acesso. Defeito anterior a 31/12/2026, corrigido na página de destino. Validade, intenção e regras de período não mudaram.
+
+**Regra:** a inscrição não aprova, desbloqueia nem reativa conta. `confirm` não emite link de senha para conta pendente, inativa ou bloqueada; `join` recusa a inscrição, inclusive de professor que também tem cadastro de aluno restrito.
+
+Comportamento validado:
+
+| Situação | Caminho |
+|---|---|
+| Sem conta | Cadastro completo |
+| Conta com senha | Login com a senha atual, que não muda |
+| Conta ativa sem senha | Primeira senha → login → inscrição |
+| Conta pendente, inativa ou bloqueada | Sem inscrição; orientação para falar com a equipe |
+| Já inscrito | Mesmo caminho, sem duplicar a inscrição |
+
+Conta de Jornada, da Hotmart ou de outro Evento segue as mesmas linhas, sempre com uma única conta.
+
+**Link de divulgação:** `/evento/{public_slug}`, copiado no painel do Evento. `/meus-eventos/{id}` é a área de quem já está inscrito e leva ao login; por ali, "Cadastre-se" abre o cadastro comum, que não inscreve no Evento.
+
+Causa, testes e limitações: `docs/Sprint-cadastro-alunos.md`, 31/12/2026.
+
+---
+
 ## 31/12/2026 — Inscrições: encerramento respeitado por todos os mecanismos (sem migration; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
 
 **Regra (inalterada, seções 7, 8, 9, 19 e 20):** Agendado e Em andamento permitem inscrição; Encerrado (manual ou por horário) e Arquivado bloqueiam; Reaberto volta a permitir. O início do Evento não encerra inscrições. A fonte é `effectiveEventStatus()`, calculada a cada requisição, sem depender da rotina diária.

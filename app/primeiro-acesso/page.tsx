@@ -1,17 +1,29 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useState } from "react";
 import { Eye, EyeOff, KeyRound, ShieldCheck } from "lucide-react";
 import { PasswordRequirements } from "@/app/components/auth/PasswordRequirements";
 import { validatePassword } from "@/lib/auth/passwordPolicy";
 
 export default function PrimeiroAcessoPage() {
-  const token = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    return new URLSearchParams(window.location.search).get("token") || "";
-  }, []);
+  return (
+    <Suspense fallback={<main className="min-h-screen bg-[#080b12]" />}>
+      <PrimeiroAcesso />
+    </Suspense>
+  );
+}
 
+// window.location ainda aponta para a página anterior durante a navegação interna
+// (link do Evento → primeiro acesso) e entregaria o token do Evento. A key reinicia
+// senha, erro e conclusão quando a URL passa a trazer outro token.
+function PrimeiroAcesso() {
+  const token = useSearchParams().get("token") || "";
+  return <PrimeiroAcessoForm key={token} token={token} />;
+}
+
+function PrimeiroAcessoForm({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
