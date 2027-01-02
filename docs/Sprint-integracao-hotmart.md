@@ -78,7 +78,7 @@ Transação QA final `PROD-QA-HOTMART-20260920-090141`:
 
 Schema: as duas migrations Hotmart versionadas já estavam estruturalmente refletidas no banco operacional durante a auditoria desta rodada; não houve necessidade de executá-las novamente e elas não foram executadas neste fechamento — permanecem como histórico versionado, com o schema operacional auditado e compatível.
 
-Comportamento funcional descoberto durante a homologação, registrado aqui por ser factual (não opinião): uma matrícula manual pré-existente, com `access_origin` diferente de `hotmart`, pode ser atualizada pelo fluxo `grantJornada` (`app/lib/server/hotmart/processor.ts`) se a mesma pessoa for usada como compradora em uma transação Hotmart aprovada para a mesma Jornada — o fluxo converte a matrícula para `access_origin = hotmart` em vez de rejeitar. Por isso, toda homologação deve usar uma conta QA sem matrícula conflitante na Jornada de destino. Duplicidade de compra Hotmart (mesmo comprador, mesma Jornada, `access_origin` já `hotmart`) segue sua própria regra (`pending_duplicate_purchase`), não relacionada a este comportamento.
+Comportamento funcional descoberto durante a homologação, registrado aqui por ser factual (não opinião): uma matrícula manual pré-existente, com `access_origin` diferente de `hotmart`, pode ser atualizada pelo fluxo `grantJornada` (`app/lib/server/hotmart/processor.ts`) se a mesma pessoa for usada como compradora em uma transação Hotmart aprovada para a mesma Jornada — o fluxo converte a matrícula para `access_origin = hotmart` em vez de rejeitar. Por isso, toda homologação deve usar uma conta QA sem matrícula conflitante na Jornada de destino. **Substituído pela Etapa 2 (publicação autorizada em 02/01/2027):** a compra passa a se somar à matrícula manual, sem convertê-la. Duplicidade de compra Hotmart (mesmo comprador, mesma Jornada, `access_origin` já `hotmart`) segue sua própria regra (`pending_duplicate_purchase`), não relacionada a este comportamento.
 
 G5 continua quarentenado e não pertence à linha oficial — não reintroduzir. A linha oficial de reconciliação de anulação usa `simulado_questions.pending_reconciliation_at` (confirmado ao vivo no schema operacional, com índice), nunca `simulado_results.pending_reconciliation_at` (confirmado ausente do schema operacional). O backup externo (`D:/Projetos_Software/estudotop-reconciliation-backup-20260916/`) preserva o histórico do protótipo G5 e não foi alterado.
 
@@ -310,3 +310,16 @@ O link de primeiro acesso da compra ativa conta pendente, mas não reativa conta
 - **Dependência:** `hotmart_webhook_events` e `hotmart_history` passam a sustentar essas decisões; seus registros não devem ser apagados.
 
 Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
+## 01/01/2027 — Direitos de acesso por compra (implementada em 01/01/2027, concorrência corrigida em 02/01/2027; publicação autorizada em 02/01/2027; migration não autorizada; homologação do proprietário pendente)
+
+- **Direito por compra:** cada registro de `hotmart_access_links` é independente. Matrícula e inscrição refletem a soma dos direitos válidos, e reembolso só encerra o da própria compra.
+- **Recompra:** vigente, após chargeback ou com a anterior em atraso aguarda análise; vencida, reembolsada ou cancelada renova.
+- **Admin:** cancelamento ou pausa pelo Admin não é desfeito por pagamento.
+- **Pendências novas:** `ADMIN_RESTRICTION_REQUIRES_REVIEW`, `INSTALLMENT_IDENTITY_REQUIRES_REVIEW`, `PREVIOUS_ACCESS_REQUIRES_REVIEW`, `PREVIOUS_CHARGEBACK_REQUIRES_REVIEW` e `OVERDUE_PURCHASE_REQUIRES_REVIEW`.
+- **Operações simultâneas:** notificações e ações do Admin sobre a mesma compra, matrícula ou inscrição chegam ao mesmo resultado em qualquer ordem. Conflito não resolvido responde 500, para a Hotmart reenviar.
+- **Processamento interrompido:** o painel oferece "Reprocessar" também para reembolso, cancelamento ou atraso com notificação não concluída. Não há rotina automática.
+- **Parcelado Hotmart:** F5 aberto. Contato com o suporte da Hotmart previsto para 04/01/2027, ainda não realizado. Sem identificador oficial que ligue as parcelas, elas ficam em análise, sem renovar, somar prazo ou suspender. `payload_sanitized.billing` passa a guardar os nomes dos campos recebidos, para o diagnóstico.
+- **"Estender matrícula":** continua recusando compra `COMPLETED`; a migration que mudaria isso não foi autorizada. Recusa também transações que parecem parcelas.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`, Etapa 2.

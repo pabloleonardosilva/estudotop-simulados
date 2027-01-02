@@ -1031,3 +1031,15 @@ O resultado do aluno passou a ler a disponibilidade da Coruja no `settings_snaps
 - **Conta bloqueada:** a matrícula é criada, mas a conta continua bloqueada e nenhum e-mail é enviado. O reenvio responde 409 para conta restrita ou matrícula não ativa.
 
 Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
+
+## 01/01/2027 — Renovação, origens de acesso e decisão do Admin (implementada em 01/01/2027, concorrência corrigida em 02/01/2027; publicação autorizada em 02/01/2027; migration não autorizada; homologação do proprietário pendente)
+
+- **Renovação:** compra após vencimento, reembolso ou cancelamento da compra reabre a mesma matrícula com nova vigência. Itens já liberados, tentativas e resultados não mudam. Os bloqueados são adiados só pelo tempo sem acesso, sem recomeçar o cronograma.
+- **Prazo:** vale a soma contínua dos direitos válidos já iniciados (Admin e compras), sem preencher lacunas. Dias somados pelo Admin acompanham os direitos ativos.
+- **Decisão do Admin:** cancelar e pausar registram o motivo administrativo (`admin_cancelled`, `admin_paused`), que pagamento não desfaz. A rematrícula do Admin não é cancelada por aviso de compra antiga.
+- **Operações simultâneas:** somar dias, mudar duração, converter em manual, pausar, cancelar, retomar e rematricular só gravam se a matrícula não mudou desde a leitura. Se mudou, a ação é recalculada ou recusada com aviso (409), sem desfazer a decisão mais recente.
+- **Duração:** a nova duração só é salva na Jornada depois de as matrículas e o cronograma serem atualizados. Se falhar no meio, salvar de novo conclui.
+- **Rematrícula do Admin:** a política de cronograma não mudou. Falha no meio desfaz a matrícula e o direito registrado.
+- **E-mail:** `Matrícula renovada — [Jornada]`.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`, Etapa 2.

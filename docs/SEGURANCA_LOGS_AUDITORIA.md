@@ -136,6 +136,21 @@ Publicação autorizada em 01/01/2027; homologação do proprietário pendente.
 
 Consulta das pendências: painel Hotmart, pelo motivo exibido em cada transação. Ver `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
 
+## Direitos de acesso (2027-01-01)
+
+Etapa 2 da Sprint de integridade cadastral: publicação autorizada em 02/01/2027; homologação do proprietário pendente.
+
+- `hotmart_history`: `admin_right_recorded` (prazo administrativo antes da compra), `jornada_right_added`, `jornada_renewal_started`, `jornada_access_renewed` e `event_access_renewed`. `manual_access_converted_to_hotmart` deixa de ser gravada; os registros antigos continuam sendo lidos.
+- `jornada_renewal_started` guarda também a situação e as datas bloqueadas antes da renovação.
+- Em 01/01/2027, três regularizações de dados foram feitas diretamente no banco, com autorização: 20 registros, sem linha própria em `hotmart_history`. O registro está no documento da Sprint.
+- `admin_right_recorded` passou a registrar também dias somados, mudança de duração, conversão em acesso manual e rematrícula. O prazo administrativo é a soma ordenada desses registros.
+- Conflito entre operações simultâneas que não se resolve é falha, nunca sucesso: a notificação responde 500 e fica como não concluída em `hotmart_webhook_events`, para reenvio ou reprocessamento; no Admin, a resposta é 409 ou 500. Sem dados pessoais no registro.
+- `hotmart_access_links.block_reason = 'duplicate_purchase'` é transitório: marca o direito de uma compra simultânea que perdeu a vez, até ser retirado.
+- `admin_right_recorded` e `student_activity_log.jornada_assigned` decidem o prazo para o qual a matrícula volta após um reembolso. Não apagar.
+- `hotmart_webhook_events.payload_sanitized.billing`: dados da cobrança e nomes dos campos recebidos, sem os valores dos demais campos.
+
+Ver `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`, Etapa 2.
+
 ## Eventos deliberadamente não instrumentados
 
 - Cada resposta, clique, filtro ou navegação de interface.

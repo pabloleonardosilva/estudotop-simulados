@@ -148,9 +148,12 @@ export async function sendHotmartTransactionEmail(supabase: SupabaseClient, tran
     // Conversão de inscrição anterior em Evento mantém o e-mail de acesso.
     let enrollmentEmail: { subject: string; html: string; text: string; replyTo?: string } | null = null;
     if (!pending && recipient.enrollmentId) {
+      const { data: renewed, error: renewedError } = await supabase.from("hotmart_history").select("id")
+        .eq("transaction_id", transactionId).eq("action", "jornada_access_renewed").limit(1).maybeSingle();
+      if (renewedError) throw new Error("HOTMART_ENROLLMENT_LOOKUP_FAILED");
       enrollmentEmail = {
         replyTo: REPLY_TO_EMAIL,
-        ...await buildJornadaEnrollmentEmail(supabase, { enrollmentId: recipient.enrollmentId, studentName: claimed.buyer_name, link: accessToken ? { token: accessToken, expiresAt: linkExpiresAt } : null, purchasedProduct: claimed.product_name_snapshot }),
+        ...await buildJornadaEnrollmentEmail(supabase, { enrollmentId: recipient.enrollmentId, studentName: claimed.buyer_name, link: accessToken ? { token: accessToken, expiresAt: linkExpiresAt } : null, purchasedProduct: claimed.product_name_snapshot, renewed: Boolean(renewed) }),
       };
     }
     if (!pending && claimed.destination_type === "event" && claimed.event_id) {

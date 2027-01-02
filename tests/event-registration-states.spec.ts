@@ -165,7 +165,7 @@ function hotmart(event: Row) {
     hotmart_product_mappings: [{ id: "m", status: "active", destination_type: "event", jornada_id: null, event_id: "e", hotmart_product_ucode: "produto" }],
     hotmart_transactions: [{ id: "t", transaction_code: "HP-FICTICIA", hotmart_product_ucode: "produto", hotmart_product_id: null, product_name_snapshot: "Produto", student_id: "s", buyer_name: "Aluno", buyer_email: EMAIL, purchase_status: "APPROVED", processing_status: "received", refund_status: null, refund_request_state: null }],
   });
-  const processor = load("app/lib/server/hotmart/processor.ts", { ...h.modules, "./history": { recordHotmartHistory: async () => {} }, "@/app/admin/jornadas/utils": {} });
+  const processor = load("app/lib/server/hotmart/processor.ts", { ...h.modules, "./history": { recordHotmartHistory: async () => {} }, "./accessRights": load("app/lib/server/hotmart/accessRights.ts", {}), "@/app/admin/jornadas/utils": {} });
   return { db: h.db, buy: () => processor.reprocessHotmartTransaction(h.db, "t") as Promise<string> };
 }
 
@@ -187,7 +187,7 @@ for (const [name, state] of Object.entries(STATES)) {
     const event = makeEvent(name);
     const h = harness({ simulado_events: [event], students: [{ ...student }], hotmart_product_mappings: [{ id: "m", status: "active", destination_type: "event", jornada_id: null, event_id: "e", hotmart_product_ucode: "produto", hotmart_product_name: "Produto" }] });
     const history = { recordHotmartHistory: async () => {} };
-    const processor = load("app/lib/server/hotmart/processor.ts", { ...h.modules, "./history": history, "@/app/admin/jornadas/utils": {} });
+    const processor = load("app/lib/server/hotmart/processor.ts", { ...h.modules, "./history": history, "./accessRights": load("app/lib/server/hotmart/accessRights.ts", {}), "@/app/admin/jornadas/utils": {} });
     const buyers = load("app/lib/server/hotmart/buyerReconciliation.ts", { ...h.modules, "./processor": processor, "./history": history, "./email": { sendHotmartTransactionEmail: async () => false }, "./productionCatalog": { HotmartProductionCatalogError: class extends Error {} } });
     const mapping = h.db.tables.hotmart_product_mappings[0];
     const sale = { transaction: "HP-HISTORICA", status: "APPROVED", buyerName: "Aluno Fictício", buyerEmail: EMAIL, approvedAt: at(-HOUR), orderedAt: at(-HOUR), productName: "Produto" };

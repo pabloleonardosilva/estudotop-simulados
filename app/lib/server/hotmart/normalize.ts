@@ -26,6 +26,14 @@ function amount(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
+/** Somente os NOMES dos campos recebidos, nunca os valores: mostra se a Hotmart envia um identificador de parcelamento. */
+function fieldPaths(value: unknown, prefix = "", depth = 0): string[] {
+  return Object.entries(object(value)).flatMap(([key, item]) => {
+    const path = `${prefix}${key.slice(0, 60)}`;
+    return Object.keys(object(item)).length && depth < 5 ? fieldPaths(item, `${path}.`, depth + 1) : [path];
+  });
+}
+
 export function normalizeHotmartPayload(payload: unknown): NormalizedHotmartEvent {
   const root = object(payload);
   const data = object(root.data);
@@ -83,6 +91,12 @@ export function normalizeHotmartPayload(payload: unknown): NormalizedHotmartEven
       paymentType: text(payment.type),
       installments: amount(payment.installments_number),
     },
+    billing: {
+      recurrenceNumber: purchase.recurrence_number == null ? null : amount(purchase.recurrence_number),
+      nextChargeAt: normalizeHotmartDate(purchase.date_next_charge),
+      subscriberCode: text(object(object(data.subscription).subscriber).code),
+      fieldPaths: fieldPaths(data).slice(0, 200),
+    },
   };
 }
 
@@ -101,6 +115,12 @@ export function sanitizeHotmartPayload(event: NormalizedHotmartEvent) {
       phone: event.buyer.phone,
     },
     purchase: event.purchase,
+    billing: event.billing ? {
+      recurrence_number: event.billing.recurrenceNumber,
+      next_charge_at: event.billing.nextChargeAt,
+      subscriber_code: event.billing.subscriberCode,
+      field_paths: event.billing.fieldPaths,
+    } : null,
     transaction: event.transactionCode,
   };
 }

@@ -34,6 +34,8 @@ export type NormalizedHotmartEvent = {
     paymentType: string | null;
     installments: number | null;
   };
+  /** Campos documentados pela Hotmart que distinguem cobranças recorrentes; ausentes no reprocessamento. */
+  billing?: { recurrenceNumber: number | null; nextChargeAt: string | null; subscriberCode: string | null; fieldPaths: string[] };
 };
 
 export class HotmartPayloadError extends Error {

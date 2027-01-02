@@ -1,5 +1,17 @@
 # STATUS DO PROJETO — EstudoTOP Simulados
 
+## 01/01/2027 — Integridade cadastral e concessão de acessos, Etapa 2 (implementada em 01/01/2027, concorrência corrigida em 02/01/2027; publicação autorizada em 02/01/2027; migration não autorizada; homologação do proprietário pendente)
+
+- **Entrega:** reembolso preserva outras origens de acesso; recompra após vencimento, reembolso ou cancelamento da compra renova e retoma o cronograma; recompra vigente, após chargeback ou durante atraso aguarda análise; pagamento não desfaz decisão do Admin.
+- **Operações simultâneas:** a publicação foi interrompida em 01/01/2027 porque duas operações ao mesmo tempo podiam deixar um acesso errado de forma permanente. Corrigido em 02/01/2027 em Jornadas, Eventos e ações do Admin, sem migration.
+- **F5 aberto:** reconhecimento automático das parcelas do Parcelado Hotmart. Falta o conteúdo de uma notificação real de parcela. Até lá, essas cobranças ficam em análise, e o atraso não suspende o acesso. Contato com o suporte da Hotmart previsto para 04/01/2027.
+- **Migration não autorizada:** ajuste da função do botão "Estender matrícula". Nada foi executado.
+- **Prazo a observar:** matrículas ligadas às transações que parecem parcelas vencem em 14/01/2027 e 18/01/2027. Regularização individual, mediante autorização.
+- **Banco:** três regularizações autorizadas executadas em 01/01/2027 (12 prazos, 1 bloqueio residual e 7 pendências encerradas). Nenhum outro dado alterado.
+- **À parte:** a Central de Comunicação em Massa é outra entrega, tratada depois da estabilização da Etapa 2.
+
+Regras, testes, limitações e homologação: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`, Etapa 2.
+
 ## 01/01/2027 — Integridade cadastral e concessão de acessos, Etapa 1 (sem migration; publicação autorizada em 01/01/2027; homologação do proprietário pendente)
 
 - **Entrega:** corrigidos 10 dos 14 problemas da auditoria: identidade exata do comprador, compra não aprovada sem acesso, retomada de notificações que falharam, rematrícula com histórico, contas restritas sem anúncio de acesso, professor comprador e e-mail único de matrícula em Jornada.

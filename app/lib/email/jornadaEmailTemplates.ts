@@ -165,6 +165,7 @@ type EnrollmentEmailProps = {
   schedule: ScheduleItem[];
   purchasedProduct?: string;
   accountApproved?: boolean;
+  renewed?: boolean;
   loginUrl: string;
   ctaUrl: string;
   linkValidity: string;
@@ -187,6 +188,9 @@ const RECOVERY_TEXT = "Não lembra sua senha? Na tela de login, utilize a opçã
 const PASSWORD_TEXT = "Como você ainda não definiu sua senha pessoal de acesso ao EstudoTOP Simulados, clique no botão abaixo para criá-la.";
 const AFTER_PASSWORD_TEXT = "Depois de definir sua senha, entre na plataforma e acesse sua Jornada no menu “Minhas Jornadas”.";
 const APPROVED_TEXT = "Seu cadastro no EstudoTOP Simulados foi aprovado.";
+const RENEWED_TEXT = "Seu progresso foi preservado: os Simulados já liberados ou realizados, as tentativas e os resultados continuam na sua conta.";
+const enrollmentTitle = (renewed?: boolean) => (renewed ? "Sua matrícula foi renovada!" : "Sua matrícula está confirmada!");
+const enrollmentIntro = (renewed?: boolean) => (renewed ? "Você ganhou um novo período de acesso na" : "Você acaba de ser matriculado na");
 const NOTICE_TEXT = "Você receberá um aviso por e-mail quando um novo Simulado for liberado.";
 const HELP_TEXT = "Se você não reconhece esta matrícula ou precisa de ajuda, responda a este e-mail para falar com nossa equipe.";
 
@@ -229,12 +233,13 @@ function enrollmentTemplate(props: EnrollmentEmailProps, needsPassword: boolean)
   const strong = (value: string) => `<strong style="color:#0f172a;">${escapeHtml(value)}</strong>`;
   const rows = enrollmentDetails(props).map(([label, value]) => `<p style="margin:0 0 8px;font-size:15px;line-height:1.6;color:#334155;">${strong(`${label}:`)} ${escapeHtml(value)}</p>`).join("");
   return shell(
-    "Sua matrícula está confirmada!",
-    `Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
+    enrollmentTitle(props.renewed),
+    `${enrollmentIntro(props.renewed)} ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
     `
     ${paragraph(`Olá, ${strong(props.studentName)}!`)}
     ${props.accountApproved ? paragraph(APPROVED_TEXT) : ""}
-    ${paragraph(`Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${strong(props.jornadaTitle)}.`)}
+    ${paragraph(`${enrollmentIntro(props.renewed)} ${jornadaPrefix(props.jornadaTitle)}${strong(props.jornadaTitle)}.`)}
+    ${props.renewed ? paragraph(RENEWED_TEXT) : ""}
     ${props.purchasedProduct ? paragraph(`Sua matrícula corresponde à compra de ${strong(props.purchasedProduct)}, realizada pela Hotmart. O acesso aos Simulados acontece pelo EstudoTOP Simulados.`) : ""}
     <div style="margin:0 0 22px;padding:20px 20px 12px;border-radius:18px;background:#fff7ed;border:1px solid #fed7aa;">
       ${rows}
@@ -259,10 +264,11 @@ function enrollmentTemplate(props: EnrollmentEmailProps, needsPassword: boolean)
 
 function enrollmentPlainText(props: EnrollmentEmailProps, needsPassword: boolean): string {
   const blocks = [
-    "Sua matrícula está confirmada!",
+    enrollmentTitle(props.renewed),
     `Olá, ${props.studentName}!`,
     props.accountApproved ? APPROVED_TEXT : "",
-    `Você acaba de ser matriculado na ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
+    `${enrollmentIntro(props.renewed)} ${jornadaPrefix(props.jornadaTitle)}${props.jornadaTitle}.`,
+    props.renewed ? RENEWED_TEXT : "",
     props.purchasedProduct ? `Sua matrícula corresponde à compra de ${props.purchasedProduct}, realizada pela Hotmart. O acesso aos Simulados acontece pelo EstudoTOP Simulados.` : "",
     enrollmentDetails(props).map(([label, value]) => `${label}: ${value}`).join("\n"),
     needsPassword

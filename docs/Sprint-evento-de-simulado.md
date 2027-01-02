@@ -3367,3 +3367,13 @@ Conta ativa de aluno que também é professor ou admin é inscrita da mesma form
 - Falha em inscrição feita por aluno conectado ou pelo Admin não tem repetição automática posterior.
 
 **Código:** `lib/server/eventEnrollment.ts`, `app/api/events/[slug]/route.ts`, `app/api/events/join/route.ts`, `app/api/auth/confirm-registration/route.ts`, `app/api/auth/first-access/route.ts`, `app/api/admin/events/[id]/participants/route.ts`. **Testes:** `tests/first-access/first-access.spec.ts`, seção "Inscrição direta".
+
+## 01/01/2027 — Compra e inscrição em Evento (implementada em 01/01/2027, concorrência corrigida em 02/01/2027; publicação autorizada em 02/01/2027; migration não autorizada; homologação do proprietário pendente)
+
+- Compra sobre inscrição gratuita ou feita pelo Admin não muda a origem; reembolso não retira essa inscrição.
+- Inscrição encerrada por reembolso ou cancelamento da compra é renovada por nova compra. Recompra de inscrição paga vigente, após chargeback ou com a anterior em atraso aguarda análise.
+- A inscrição direta pela página pública não mudou.
+- Compra, reembolso, inscrição e ação do Admin simultâneos na mesma participação têm a mesma proteção das Jornadas: gravação condicional e recálculo. Datas, inscrição, tentativas, rankings e resultados não mudaram.
+- Regra anterior mantida: se a compra cria a participação antes da inscrição gratuita, a origem continua sendo a compra.
+
+Regra completa: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`, Etapa 2.

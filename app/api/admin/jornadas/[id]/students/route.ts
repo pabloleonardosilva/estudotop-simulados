@@ -14,6 +14,7 @@ import { calcReleaseSchedule, isReleaseWindowClosed } from "@/app/admin/jornadas
 import { getFirstAccessLink, JORNADA_FIRST_ACCESS_SOURCE } from "@/lib/server/eventEnrollment";
 import { isAccountRestricted, loadJornadaEnrollmentEmail } from "@/lib/server/jornadaEnrollment";
 import { validateStudentAccountIntegrity } from "@/lib/server/studentAccountService";
+import { applyJornadaRights, CONCURRENT_CHANGE_MESSAGE, loadAdminRight, loadEnrollment, recordAdminRight, restoreAdminRight, writeEnrollment, type AdminRight, type Enrollment } from "@/app/lib/server/hotmart/accessRights";
 
 const RESTRICTED_ACCOUNT_MESSAGE = "A conta do aluno não está ativa: ele ainda não consegue entrar e nenhum e-mail foi enviado. Regularize a conta e reenvie o e-mail da Jornada.";
 
@@ -194,9 +195,41 @@ export async function POST(
       );
     }
 
+    /**
+     * Sem cronograma ou aprovação, a concessão do Admin não permanece. O direito registrado é desfeito antes da
+     * matrícula, que volta ao estado anterior só se ninguém a alterou; compra simultânea mantém o próprio direito.
+     */
+    const undoEnrollment = async (enrollmentId: string) => {
+      try {
+        if (!previous) {
+          const { error } = await supabase.from("student_jornadas").delete().eq("id", enrollmentId);
+          if (!error) return " Nenhuma matrícula foi mantida. Tente novamente.";
+          // Uma compra já se apoia nesta matrícula: fica somente o direito dela.
+          await restoreAdminRight(supabase, { id: enrollmentId, student_id: studentId }, { status: "none" }, admin.id);
+          const { enrollment } = await applyJornadaRights(supabase, enrollmentId);
+          if (enrollment.access_origin === "manual") throw error;
+          return " Foi mantido somente o acesso da compra na Hotmart. Confira o cadastro do aluno.";
+        }
+        await restoreAdminRight(supabase, previous.enrollment, previous.adminRight, admin.id);
+        const current = await loadEnrollment(supabase, enrollmentId);
+        if (current?.status === "active" && current.access_origin === "manual") {
+          const { started_at, expires_at, status, access_origin, commercial_block_reason, commercial_blocked_at } = previous.enrollment;
+          await writeEnrollment(supabase, current, { started_at, expires_at, status, access_origin, commercial_block_reason, commercial_blocked_at });
+        }
+        const { enrollment } = await applyJornadaRights(supabase, enrollmentId);
+        if (enrollment.status === "active" && enrollment.access_origin === "manual") throw new Error("A matrícula não voltou ao estado anterior.");
+        return " Nenhuma matrícula foi mantida. Tente novamente.";
+      } catch (error) {
+        await logSystemError({ request, source: "jornada_assign_student_undo", actorType: "admin", errorMessage: (error as { message?: string } | null)?.message || "Falha ao desfazer a matrícula.", safeDetails: { studentId, jornadaId, studentJornadaId: enrollmentId }, severity: "critical" });
+        return " A matrícula ficou incompleta e precisa ser cancelada no cadastro do aluno antes de uma nova tentativa.";
+      }
+    };
+
     let sj: { id: string } | null = null;
     // Itens do cronograma anterior com tentativas: permanecem como estão, com seus resultados.
     let preservedItems = new Set<string>();
+    // Matrícula cancelada e direito do Admin anteriores a esta concessão, para desfazê-la se não for concluída.
+    let previous: { enrollment: Enrollment; adminRight: AdminRight } | null = null;
 
     if (existingEnroll?.status === "cancelled") {
       const reinsertFailure = "Não foi possível preparar o cronograma da matrícula cancelada. Nenhum histórico foi alterado. Tente novamente.";
@@ -215,26 +248,39 @@ export async function POST(
       const attempted = new Set((attempts || []).map((attempt) => attempt.student_jornada_simulado_id));
       preservedItems = new Set((previousItems || []).filter((item) => attempted.has(item.id)).map((item) => item.jornada_simulado_id));
       const replaceableIds = previousIds.filter((itemId) => !attempted.has(itemId));
-      if (replaceableIds.length) {
-        const { error: deleteScheduleErr } = await supabase.from("student_jornada_simulados").delete().in("id", replaceableIds);
-        if (deleteScheduleErr) return failedResponse(request, deleteScheduleErr, reinsertFailure, { studentId, jornadaId });
+
+      // A matrícula é assumida antes de qualquer mudança: se outra operação a alterou, nada é tocado.
+      let reactivated: Enrollment | null = null;
+      try {
+        const current = await loadEnrollment(supabase, existingEnroll.id);
+        if (current?.status === "cancelled") {
+          previous = { enrollment: current, adminRight: await loadAdminRight(supabase, current) };
+          reactivated = await writeEnrollment(supabase, current, {
+            started_at: startedAtRaw,
+            expires_at: toDateString(expiresAt),
+            status: "active",
+            // Nova concessão do Admin: direito próprio, independente das compras anteriores.
+            access_origin: "manual",
+            commercial_block_reason: null,
+            commercial_blocked_at: null,
+            welcome_email_sent_at: null,
+            welcome_email_error: null,
+          });
+        }
+      } catch (error) {
+        return failedResponse(request, error, "Não foi possível reativar a matrícula cancelada. Tente novamente.", { studentId, jornadaId });
       }
+      if (!reactivated) return NextResponse.json({ ok: false, message: CONCURRENT_CHANGE_MESSAGE }, { status: 409 });
 
-      const { data: reactivated, error: reactivateErr } = await supabase
-        .from("student_jornadas")
-        .update({
-          started_at: startedAtRaw,
-          expires_at: toDateString(expiresAt),
-          status: "active",
-          welcome_email_sent_at: null,
-          welcome_email_error: null,
-        })
-        .eq("id", existingEnroll.id)
-        .select("id")
-        .single();
-
-      if (reactivateErr || !reactivated) {
-        return failedResponse(request, reactivateErr, "Não foi possível reativar a matrícula cancelada. Tente novamente.", { studentId, jornadaId });
+      try {
+        await recordAdminRight(supabase, reactivated, { startedAt: startedAtRaw, expiresAt: toDateString(expiresAt) }, { actorId: admin.id });
+        if (replaceableIds.length) {
+          const { error: deleteScheduleErr } = await supabase.from("student_jornada_simulados").delete().in("id", replaceableIds);
+          if (deleteScheduleErr) throw deleteScheduleErr;
+        }
+      } catch (error) {
+        const outcome = await undoEnrollment(reactivated.id);
+        return failedResponse(request, error, `Não foi possível preparar o cronograma da matrícula cancelada. Nenhum histórico foi alterado.${outcome}`, { studentId, jornadaId });
       }
 
       sj = reactivated;
@@ -251,6 +297,7 @@ export async function POST(
         .select("id")
         .single();
 
+      if (sjErr?.code === "23505") return NextResponse.json({ ok: false, message: "Este aluno já está matriculado nesta jornada." }, { status: 409 });
       if (sjErr || !created) {
         return failedResponse(request, sjErr, "Não foi possível criar a matrícula. Tente novamente.", { studentId, jornadaId });
       }
@@ -261,16 +308,6 @@ export async function POST(
     if (!sj) {
       return NextResponse.json({ ok: false, message: "Erro ao preparar matrícula." }, { status: 400 });
     }
-
-    const enrollmentId = sj.id;
-    /** Sem cronograma ou aprovação, a matrícula não pode permanecer ativa. */
-    const undoEnrollment = async () => {
-      const { error } = existingEnroll?.status === "cancelled"
-        ? await supabase.from("student_jornadas").update({ status: "cancelled" }).eq("id", enrollmentId)
-        : await supabase.from("student_jornadas").delete().eq("id", enrollmentId);
-      if (error) await logSystemError({ request, source: "jornada_assign_student_undo", actorType: "admin", errorMessage: error.message, safeDetails: { studentId, jornadaId, studentJornadaId: enrollmentId }, severity: "critical" });
-      return error ? " A matrícula ficou incompleta e precisa ser cancelada no cadastro do aluno antes de uma nova tentativa." : " Nenhuma matrícula foi mantida. Tente novamente.";
-    };
 
     const releaseAll = isReleaseWindowClosed(startedAt, expiresAt, examDate);
     const releaseTimestamp = new Date().toISOString();
@@ -298,11 +335,21 @@ export async function POST(
         .select("id, status");
 
       if (sjsErr) {
-        const outcome = await undoEnrollment();
+        const outcome = await undoEnrollment(sj.id);
         return failedResponse(request, sjsErr, `Não foi possível criar o cronograma da Jornada.${outcome}`, { studentId, jornadaId });
       }
 
       insertedScheduleRows = insertedRows || [];
+    }
+
+    // Reembolso ou compra recebidos durante a rematrícula são considerados junto com o novo direito do Admin.
+    if (previous && startedAtRaw <= toDateString(new Date())) {
+      try {
+        const { outcome } = await applyJornadaRights(supabase, sj.id);
+        if (outcome === "admin_restricted") return NextResponse.json({ ok: false, message: CONCURRENT_CHANGE_MESSAGE }, { status: 409 });
+      } catch (error) {
+        return failedResponse(request, error, "A matrícula foi refeita, mas a conferência final não foi concluída. Confira o cadastro do aluno.", { studentId, jornadaId });
+      }
     }
 
     if (requiresApproval) {
@@ -315,7 +362,7 @@ export async function POST(
         .select("id");
 
       if (approveError || !approvedRows?.length) {
-        const outcome = await undoEnrollment();
+        const outcome = await undoEnrollment(sj.id);
         return NextResponse.json(
           { ok: false, message: `Não foi possível concluir a aprovação formal do aluno.${outcome}` },
           { status: 409 },

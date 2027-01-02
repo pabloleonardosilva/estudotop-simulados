@@ -3,6 +3,25 @@ import { requireAdmin } from "@/lib/server/authGuard";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { logActivity } from "@/lib/logging/activity-log";
 import { logSystemError } from "@/lib/logging/error-log";
+import { applyJornadaRights, CONCURRENT_CHANGE_MESSAGE, isAdministrativeRestriction, loadEnrollment, MAX_WRITE_ATTEMPTS, pauseBeforeRetry, updateRightTerms, writeEnrollment, type Enrollment } from "@/app/lib/server/hotmart/accessRights";
+
+const conflict = () => NextResponse.json({ ok: false, message: CONCURRENT_CHANGE_MESSAGE }, { status: 409 });
+
+/**
+ * A decisão do Admin fica registrada na matrícula: pagamento, compra ou aviso antigo da Hotmart não a desfaz.
+ * Se a situação mudar durante a gravação, ela é relida; `false` quando a nova situação não admite a decisão.
+ */
+async function decideEnrollment(supabase: ReturnType<typeof createSupabaseAdminClient>, enrollmentId: string, values: Record<string, unknown>, allowed: (current: Enrollment) => boolean) {
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
+    if (attempt) await pauseBeforeRetry(attempt);
+    const current = await loadEnrollment(supabase, enrollmentId);
+    if (!current || !allowed(current)) return false;
+    if (await writeEnrollment(supabase, current, values)) return true;
+  }
+  return false;
+}
+
+const restriction = (status: "cancelled" | "paused", reason: string) => ({ status, commercial_block_reason: reason, commercial_blocked_at: new Date().toISOString() });
 
 export async function PATCH(
   request: Request,
@@ -20,7 +39,7 @@ export async function PATCH(
 
     const { data: sj, error: sjErr } = await supabase
       .from("student_jornadas")
-      .select("id, status, expires_at, student_id")
+      .select("id, status, expires_at, student_id, commercial_block_reason, commercial_blocked_at")
       .eq("jornada_id", jornadaId)
       .eq("student_id", studentId)
       .single();
@@ -36,13 +55,14 @@ export async function PATCH(
       .single();
 
     const jornadaTitle = jornada?.title ?? jornadaId;
+    const restrictedByAdmin = isAdministrativeRestriction(sj.status, sj.commercial_block_reason);
 
     if (action === "cancel") {
-      if (sj.status === "cancelled") {
+      if (sj.status === "cancelled" && restrictedByAdmin) {
         return NextResponse.json({ ok: false, message: "Matrícula já está cancelada." }, { status: 400 });
       }
 
-      await supabase.from("student_jornadas").update({ status: "cancelled" }).eq("id", sj.id);
+      if (!await decideEnrollment(supabase, sj.id, restriction("cancelled", "admin_cancelled"), () => true)) return conflict();
 
       await supabase.from("student_activity_log").insert({
         student_id: sj.student_id,
@@ -69,11 +89,11 @@ export async function PATCH(
       if (sj.status === "cancelled") {
         return NextResponse.json({ ok: false, message: "Matrícula cancelada não pode ser pausada." }, { status: 400 });
       }
-      if (sj.status === "paused") {
+      if (sj.status === "paused" && restrictedByAdmin) {
         return NextResponse.json({ ok: false, message: "Matrícula já está pausada." }, { status: 400 });
       }
 
-      await supabase.from("student_jornadas").update({ status: "paused" }).eq("id", sj.id);
+      if (!await decideEnrollment(supabase, sj.id, restriction("paused", "admin_paused"), (current) => current.status !== "cancelled")) return conflict();
 
       await supabase.from("student_activity_log").insert({
         student_id: sj.student_id,
@@ -101,7 +121,15 @@ export async function PATCH(
         return NextResponse.json({ ok: false, message: "Apenas matrículas pausadas podem ser reativadas." }, { status: 400 });
       }
 
-      await supabase.from("student_jornadas").update({ status: "active" }).eq("id", sj.id);
+      // Retirada a pausa do Admin, o acesso segue os direitos válidos. Sobre uma suspensão financeira, vale a decisão do Admin.
+      let resumedStatus = "active";
+      if (restrictedByAdmin) {
+        const { outcome, enrollment } = await applyJornadaRights(supabase, sj.id, { liftRestriction: sj });
+        if (outcome === "admin_restricted") return conflict();
+        resumedStatus = enrollment.status;
+      } else if (!await decideEnrollment(supabase, sj.id, { status: "active", commercial_block_reason: null, commercial_blocked_at: null }, (current) => current.status === "paused" && current.commercial_block_reason === sj.commercial_block_reason)) {
+        return conflict();
+      }
 
       await supabase.from("student_activity_log").insert({
         student_id: sj.student_id,
@@ -121,7 +149,7 @@ export async function PATCH(
         metadata: { student_id: sj.student_id, jornada_id: jornadaId, jornada_title: jornadaTitle, previous_status: sj.status },
       });
 
-      return NextResponse.json({ ok: true, message: "Matrícula reativada com sucesso." });
+      return NextResponse.json({ ok: true, message: resumedStatus === "active" ? "Matrícula reativada com sucesso." : "Pausa administrativa retirada. O acesso continua bloqueado pela situação financeira da compra na Hotmart." });
     }
 
     if (action === "add_days") {
@@ -133,17 +161,11 @@ export async function PATCH(
         );
       }
 
-      const currentExpires = new Date(sj.expires_at + "T00:00:00");
-      const oldExpiresAt = sj.expires_at;
-      currentExpires.setDate(currentExpires.getDate() + days);
-      const newExpiresAt = currentExpires.toISOString().slice(0, 10);
-
-      const updates: Record<string, string> = { expires_at: newExpiresAt };
-      if (sj.status === "expired") {
-        updates.status = "active";
-      }
-
-      await supabase.from("student_jornadas").update(updates).eq("id", sj.id);
+      const { previous, enrollment } = await updateRightTerms(supabase, sj.id, { addDays: days }, admin.id);
+      // Reembolso ou cancelamento concluído durante a extensão: os dias não devolvem o acesso encerrado.
+      if (previous.status === "active" && enrollment.status !== "active") return conflict();
+      const oldExpiresAt = previous.expires_at;
+      const newExpiresAt = enrollment.expires_at;
 
       await supabase.from("student_activity_log").insert({
         student_id: sj.student_id,
@@ -188,7 +210,7 @@ export async function PATCH(
       severity: "error",
     });
     return NextResponse.json(
-      { ok: false, message },
+      { ok: false, message: "Não foi possível concluir a ação na matrícula. Atualize a página e confira a situação antes de tentar novamente." },
       { status: 500 },
     );
   }

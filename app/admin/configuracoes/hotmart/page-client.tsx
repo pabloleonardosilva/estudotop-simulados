@@ -15,7 +15,8 @@ import { adminFetch } from "@/lib/supabase/adminFetch";
 
 type Destination = { id: string; title?: string; name?: string; status: string };
 type Mapping = { id: string; hotmart_product_ucode: string; hotmart_product_name: string; destination_type: string; status: string; jornadas?: { title?: string } | null; simulado_events?: { name?: string } | null };
-type Transaction = { id: string; transaction_code: string; hotmart_product_ucode: string; product_name_snapshot: string; buyer_email: string; buyer_document?: string | null; buyer_phone?: string | null; purchase_status: string; purchase_approved_at?: string | null; purchase_created_at?: string | null; processing_status: string; processing_error_code?: string | null; processing_error_message?: string | null; refund_request_state?: string | null; amount: number | null; currency: string | null; created_at: string; destination_type: string | null; possible_duplicate_student_id?: string | null; resolved_at?: string | null; jornadas?: { title?: string; duration_days?: number | null; duration_months?: number | null } | null; simulado_events?: { name?: string } | null; students?: { name?: string; email?: string } | null; possible_duplicate?: { name?: string; email?: string } | null; hotmart_access_links?: Array<{ current_origin: string; access_state: string; access_started_at?: string | null; access_expires_at?: string | null; student_jornadas?: { started_at?: string; expires_at?: string; status?: string } | null; simulado_event_participants?: { access_status?: string } | null }> };
+type Transaction = { id: string; transaction_code: string; hotmart_product_ucode: string; product_name_snapshot: string; buyer_email: string; buyer_document?: string | null; buyer_phone?: string | null; purchase_status: string; interrupted?: boolean; purchase_approved_at?: string | null; purchase_created_at?: string | null; processing_status: string; processing_error_code?: string | null; processing_error_message?: string | null; refund_request_state?: string | null; amount: number | null; currency: string | null; created_at: string; destination_type: string | null; possible_duplicate_student_id?: string | null; resolved_at?: string | null; jornadas?: { title?: string; duration_days?: number | null; duration_months?: number | null } | null; simulado_events?: { name?: string } | null; students?: { name?: string; email?: string } | null; possible_duplicate?: { name?: string; email?: string } | null; hotmart_access_links?: AccessLink[] };
+type AccessLink = { current_origin: string; access_state: string; block_reason?: string | null; access_started_at?: string | null; access_expires_at?: string | null; student_jornadas?: { started_at?: string; expires_at?: string; status?: string; access_origin?: string; commercial_block_reason?: string | null } | null; simulado_event_participants?: { access_status?: string; access_origin?: string; source?: string; commercial_block_reason?: string | null } | null };
 type History = { id: string; action: string; actor_type: string; created_at: string };
 type Readiness = { hottok: boolean; client_id: boolean; client_secret: boolean; basic_token: boolean; environment: "sandbox" | "production" | null; resend: boolean; registration_token_secret: boolean };
 type Data = { configured: boolean; readiness: Readiness; mappings: Mapping[]; transactions: Transaction[]; history: History[] };
@@ -34,12 +35,60 @@ const HOTMART_REVIEW_LABELS: Record<string, string> = {
   FINANCIAL_STATE_REQUIRES_REVIEW: "Situação financeira requer verificação",
   IDENTITY_REQUIRES_REVIEW: "E-mail da compra difere da conta vinculada",
   ACCOUNT_NOT_ELIGIBLE: "Conta não elegível para acesso de aluno",
+  ADMIN_RESTRICTION_REQUIRES_REVIEW: "Acesso cancelado ou pausado pelo Admin",
+  INSTALLMENT_IDENTITY_REQUIRES_REVIEW: "Possível parcela de compra anterior",
+  PREVIOUS_ACCESS_REQUIRES_REVIEW: "Acesso administrativo anterior a conferir",
+  PREVIOUS_CHARGEBACK_REQUIRES_REVIEW: "Nova compra após contestação (chargeback)",
+  OVERDUE_PURCHASE_REQUIRES_REVIEW: "Nova compra com a anterior em atraso",
+};
+// Pendências que não aparecem pelo processing_status, mas exigem decisão do Admin.
+const HOTMART_ATTENTION_CODES = ["ACCOUNT_RESTRICTED", "INSTALLMENT_IDENTITY_REQUIRES_REVIEW", "PREVIOUS_ACCESS_REQUIRES_REVIEW"];
+
+const BLOCK_REASON_LABELS: Record<string, string> = {
+  hotmart_overdue: "pagamento em atraso",
+  hotmart_refund: "reembolso",
+  hotmart_chargeback: "chargeback",
+  hotmart_cancelled: "compra cancelada",
+  admin_cancelled: "decisão do Admin",
+  admin_paused: "decisão do Admin",
 };
 
+/** Separa o direito desta compra da situação final do acesso, que pode ter outra origem válida ou uma decisão do Admin. */
+function accessRightsSummary(access?: AccessLink) {
+  if (!access) return null;
+  const target = access.student_jornadas;
+  const participant = access.simulado_event_participants;
+  const status = target?.status || participant?.access_status;
+  const reason = target?.commercial_block_reason ?? participant?.commercial_block_reason;
+  const withReason = (label: string | null, code?: string | null) => (code && BLOCK_REASON_LABELS[code] ? `${label} — ${BLOCK_REASON_LABELS[code]}` : label);
+  const otherRight = access.current_origin === "hotmart" && (target ? target.access_origin === "manual" : Boolean(participant?.source && participant.source !== "hotmart"));
+  const blocked = status === "cancelled" || status === "paused";
+  return {
+    origin: access.current_origin === "manual" ? "Concedido pelo Admin" : otherRight ? "Compra Hotmart e acesso anterior independente" : "Compra Hotmart",
+    purchase: withReason(accessStateLabel(access.access_state), access.block_reason),
+    access: blocked ? withReason(accessStateLabel(status), reason) : accessStateLabel(status),
+    admin: blocked && !reason?.startsWith("hotmart_") ? `${accessStateLabel(status)} pelo Admin` : "Sem restrição",
+  };
+}
+
 function canReprocessTransaction(transaction: Transaction, hasActiveMapping: boolean) {
+  if (transaction.processing_error_code === "INSTALLMENT_IDENTITY_REQUIRES_REVIEW") return false;
+  // Processamento interrompido, ou atraso/encerramento informado pela Hotmart que não chegou a ser concluído no acesso.
+  if (transaction.interrupted || transaction.processing_status === "processing") return true;
+  if (["APPROVED", "COMPLETE", "COMPLETED"].includes(transaction.purchase_status.toUpperCase()) && ["received", "blocked_financial"].includes(transaction.processing_status)) return true;
+  if (["REFUNDED", "CHARGEBACK", "CANCELED", "DELAYED"].includes(transaction.purchase_status.toUpperCase()) && ["processed", "resolved"].includes(transaction.processing_status)) return true;
   if (["REFUNDED", "CHARGEBACK", "CANCELED", "EXPIRED", "DELAYED"].includes(transaction.purchase_status.toUpperCase())) return false;
   if (transaction.processing_error_code === "ACCOUNT_RESTRICTED" || transaction.processing_status === "processing_error") return true;
   return transaction.processing_status.startsWith("pending") && (transaction.processing_status !== "pending_mapping" || hasActiveMapping);
+}
+
+// Possível parcela não é recompra comprovada: nem extensão nem estorno são oferecidos a partir dela.
+function canExtendTransaction(transaction: Transaction) {
+  return transaction.processing_status === "pending_duplicate_purchase" && transaction.destination_type === "jornada" && !transaction.processing_error_code;
+}
+
+function canRefundTransaction(transaction: Transaction) {
+  return transaction.processing_status.startsWith("pending") && transaction.processing_error_code !== "INSTALLMENT_IDENTITY_REQUIRES_REVIEW";
 }
 
 function processingStatusLabel(status: string, refundRequestState?: string | null, errorCode?: string | null) {
@@ -49,6 +98,7 @@ function processingStatusLabel(status: string, refundRequestState?: string | nul
   const labels: Record<string, string> = {
     pending_mapping: "Aguardando vínculo com Jornada ou Evento",
     pending_destination: "Destino indisponível para concessão",
+    blocked_financial: "Acesso desta compra encerrado ou suspenso",
     pending_duplicate_purchase: "Compra duplicada aguardando decisão",
     pending_duplicate_student: "Possível cadastro duplicado",
     processing_error: "Falha no processamento",
@@ -159,8 +209,8 @@ function deriveTransactionFlags(transaction: Transaction, mappings: Mapping[]) {
       : "unlinked";
   const canLink = linkState === "unlinked";
   const canReprocess = canReprocessTransaction(transaction, Boolean(activeMapping));
-  const canExtend = transaction.processing_status === "pending_duplicate_purchase" && transaction.destination_type === "jornada";
-  const canRefund = transaction.processing_status.startsWith("pending");
+  const canExtend = canExtendTransaction(transaction);
+  const canRefund = canRefundTransaction(transaction);
   const awaitingDestinationCopy = linkState === "unlinked" && (transaction.processing_status === "pending_mapping" || transaction.processing_status === "pending_destination");
   const situationLabel = awaitingDestinationCopy ? "Aguardando definição de destino" : processingStatusLabel(transaction.processing_status, transaction.refund_request_state, transaction.processing_error_code);
   const situationHelper = awaitingDestinationCopy ? "Vincule este produto a uma Jornada ou Evento para permitir o processamento." : null;
@@ -833,8 +883,8 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
     // para este UCODE — e não fica escondido por causa do processing_status da transação específica.
     const canLink = linkState === "unlinked";
     const canReprocess = canReprocessTransaction(item, Boolean(activeMapping));
-    const canExtend = item.processing_status === "pending_duplicate_purchase" && item.destination_type === "jornada";
-    const canRefund = item.processing_status.startsWith("pending");
+    const canExtend = canExtendTransaction(item);
+    const canRefund = canRefundTransaction(item);
     // Apenas apresentação: quando o produto não tem vínculo algum E o processamento também aponta
     // ausência de destino/mapeamento, as duas mensagens soam redundantes/contraditórias para o Admin.
     // Não altera processing_status, linkState nem nenhuma semântica interna — só o texto exibido aqui.
@@ -891,13 +941,14 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
         </div>
         <div className="w-full space-y-5 lg:w-80 lg:flex-shrink-0 rounded-xl border border-white/10 bg-white/[0.03] p-4">
           <div>
-            <p className="et-admin-dark-label">Acesso no EstudoTOP</p>
+            <p className="et-admin-dark-label">Destino do produto</p>
             {linkState === "linked" ? <div className="mt-2 space-y-1">
               <span className="et-admin-dark-badge et-admin-dark-badge-success">Vinculado</span>
               <p className="et-admin-dark-text">{destinationTypeLabel}: {destinationName}</p>
               {accessStarted ? <p className="text-xs text-slate-500">Entrada: {formatDate(accessStarted)}</p> : null}
               {accessExpires ? <p className="text-xs text-slate-500">Expira: {formatDate(accessExpires)}</p> : null}
-              {accessStatus && accessStatus !== "Ativo" ? <p className="text-xs text-slate-500">Situação do acesso: {accessStatus}</p> : null}
+              {accessStatus && accessStatus !== "Ativo" ? <p className="text-xs text-slate-500">Situação do acesso: {accessRightsSummary(access)?.access || accessStatus}</p> : null}
+              {accessRightsSummary(access) ? <p className="text-xs text-slate-500">Origem: {accessRightsSummary(access)?.origin}</p> : null}
             </div> : linkState === "destination_unavailable" ? <div className="mt-2 space-y-2">
               <span className="et-admin-dark-badge et-admin-dark-badge-warning">Destino indisponível</span>
               <p className="text-xs text-slate-500">O produto está vinculado, mas o destino (Jornada/Evento) não pôde ser resolvido. Revise em Produtos vinculados.</p>
@@ -1016,9 +1067,9 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
   }
 
   const pending = data.transactions
-    .filter((item) => item.processing_status.startsWith("pending") || item.processing_status === "processing_error" || item.processing_error_code === "ACCOUNT_RESTRICTED" || item.processing_status === "refund_reconciliation_required" || item.refund_request_state === "reconciliation_required");
+    .filter((item) => item.processing_status.startsWith("pending") || item.processing_status === "processing_error" || HOTMART_ATTENTION_CODES.includes(item.processing_error_code || "") || item.processing_status === "refund_reconciliation_required" || item.refund_request_state === "reconciliation_required");
   const commercialDateReviews = pending.filter((item) => item.processing_error_code === "COMMERCIAL_DATE_REQUIRES_REVIEW");
-  const duplicates = data.transactions.filter((item) => item.processing_status === "pending_duplicate_purchase");
+  const duplicates = data.transactions.filter((item) => item.processing_status === "pending_duplicate_purchase" && item.processing_error_code !== "INSTALLMENT_IDENTITY_REQUIRES_REVIEW");
   const duplicateStudents = data.transactions.filter((item) => item.possible_duplicate_student_id && !item.resolved_at);
   const destinations = form.destination_type === "jornada" ? jornadas : events;
   const pendingMappingDestinations = (pendingMappingForm.destination_type === "jornada" ? jornadas : events)
@@ -1124,6 +1175,7 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
       const accessStarted = access?.student_jornadas?.started_at || access?.access_started_at;
       const accessExpires = access?.student_jornadas?.expires_at || access?.access_expires_at;
       const accessStatus = accessStateLabel(access?.student_jornadas?.status || access?.simulado_event_participants?.access_status || access?.access_state);
+      const rights = accessRightsSummary(access);
       const purchaseValue = formatCurrencyAmount(transaction.amount, transaction.currency);
       const purchaseValueNeedsCurrency = purchaseValue === null && transaction.amount !== null && transaction.amount !== undefined && !Number.isNaN(Number(transaction.amount));
       const processingTone = processingStatusTone(transaction.processing_status, transaction.refund_request_state, transaction.processing_error_code);
@@ -1156,13 +1208,18 @@ export default function HotmartPageClient({ jornadas, events }: { jornadas: Dest
           <DetailSection label="Situação no EstudoTOP">
             <div><span className={`et-admin-dark-badge et-admin-dark-badge-${processingTone}`}>{flags.situationLabel}</span></div>
             {flags.situationHelper ? <p className="text-xs text-slate-500">{flags.situationHelper}</p> : null}
-            <DetailRow label="Erro" value={transaction.processing_error_message} />
+            <DetailRow label={transaction.processing_error_code && HOTMART_REVIEW_LABELS[transaction.processing_error_code] ? "Motivo" : "Erro"} value={transaction.processing_error_message} />
           </DetailSection>
           <DetailSection label="Vínculo / destino">
             {flags.linkState === "linked" ? <>
               <div><span className="et-admin-dark-badge et-admin-dark-badge-success">Vinculado</span></div>
               <DetailRow label={flags.destinationTypeLabel} value={flags.destinationName} />
-              {accessStatus && accessStatus !== "Ativo" ? <DetailRow label="Situação do acesso" value={accessStatus} /> : null}
+              {rights ? <>
+                <DetailRow label="Origem do acesso" value={rights.origin} />
+                <DetailRow label="Direito desta compra" value={rights.purchase} />
+                <DetailRow label="Restrição administrativa" value={rights.admin} />
+              </> : null}
+              {accessStatus && accessStatus !== "Ativo" ? <DetailRow label="Situação do acesso" value={rights?.access || accessStatus} /> : null}
             </> : flags.linkState === "destination_unavailable" ? <>
               <div><span className="et-admin-dark-badge et-admin-dark-badge-warning">Destino indisponível</span></div>
               <p className="text-xs text-slate-500">O produto está vinculado, mas o destino não pôde ser resolvido. Revise em Produtos vinculados.</p>

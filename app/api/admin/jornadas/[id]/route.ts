@@ -4,6 +4,7 @@ import { NextResponse, after } from "next/server";
 import { Resend } from "resend";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
+import { updateRightTerms } from "@/app/lib/server/hotmart/accessRights";
 import { requireAdmin } from "@/lib/server/authGuard";
 import { logAdminAction, logSystemError } from "@/app/lib/server/auditLogger";
 import { calcReleaseSchedule, finalScheduledReleaseAt, isReleaseMode, isReleaseWindowClosed, releaseRequiresPrevious, resolveReleaseMode, type JornadaReleaseMode } from "@/app/admin/jornadas/utils";
@@ -237,27 +238,38 @@ async function computeReleaseModeImpact(
   return { active_enrollments: rows.length, newly_eligible_simulados: newlyEligible, notifications };
 }
 
-// Recalcula expires_at (validade da matrícula) das matrículas ativas quando a
-// duração da Jornada muda. expires_at = started_at + duration_days. Sem isso, a
-// alteração da duração não propagava para quem já estava matriculado.
+// Recalcula a validade das matrículas ativas quando a duração da Jornada muda:
+// início + nova duração, e cada direito vigente acompanha. O cálculo é absoluto:
+// repetir depois de uma falha parcial chega ao mesmo resultado. `recalculated`
+// guarda as já atendidas; devolve quantas não puderam ser atualizadas.
 async function recalcEnrollmentExpirations(
   supabase: SupabaseClient,
   jornadaId: string,
   durationDays: number,
-): Promise<void> {
-  const { data: enrollments } = await supabase
+  adminId: string,
+  recalculated: Set<string>,
+): Promise<number> {
+  const { data: enrollments, error } = await supabase
     .from("student_jornadas")
-    .select("id, started_at")
+    .select("id")
     .eq("jornada_id", jornadaId)
     .eq("status", "active");
+  if (error) throw error;
 
-  const rows = (enrollments || []) as Array<{ id: string; started_at: string }>;
-  for (const sj of rows) {
-    const started = new Date(String(sj.started_at).slice(0, 10) + "T00:00:00");
-    const expires = new Date(started);
-    expires.setDate(expires.getDate() + durationDays);
-    await supabase.from("student_jornadas").update({ expires_at: toDateString(expires) }).eq("id", sj.id);
+  const ids = ((enrollments || []) as Array<{ id: string }>).map((sj) => sj.id).filter((enrollmentId) => !recalculated.has(enrollmentId));
+  let failures = 0;
+  for (let index = 0; index < ids.length; index += 8) {
+    await Promise.all(ids.slice(index, index + 8).map(async (enrollmentId) => {
+      try {
+        await updateRightTerms(supabase, enrollmentId, { durationDays }, adminId);
+        recalculated.add(enrollmentId);
+      } catch (err) {
+        failures += 1;
+        void logSystemError({ source: "api.admin.jornadas.recalc_expirations", error: err, metadata: { jornadaId } });
+      }
+    }));
   }
+  return failures;
 }
 
 const JORNADA_CATEGORIES = ["saude", "policial", "tribunais", "administrativo"] as const;
@@ -600,7 +612,13 @@ export async function PATCH(
       }
     }
 
-    const { error: updateError } = await supabase.from("jornadas").update(updates).eq("id", id);
+    // A nova duração só é gravada na Jornada depois que as matrículas a acompanham: se algo
+    // for interrompido antes, salvar de novo encontra a duração anterior e refaz tudo.
+    const durationChanged = updates.duration_days !== undefined && updates.duration_days !== existing.duration_days;
+    const { duration_days, duration_months, exam_date, effective_end_date, ...immediateUpdates } = updates;
+    const termUpdates = Object.fromEntries(Object.entries({ duration_days, duration_months, exam_date, effective_end_date }).filter(([, value]) => value !== undefined));
+    const firstUpdates = durationChanged ? immediateUpdates : updates;
+    const { error: updateError } = durationChanged && !Object.keys(firstUpdates).length ? { error: null } : await supabase.from("jornadas").update(firstUpdates).eq("id", id);
 
     if (updateError) {
       return NextResponse.json({ ok: false, message: updateError.message }, { status: 400 });
@@ -616,13 +634,13 @@ export async function PATCH(
     // Alterar a duração recalcula a validade (expires_at) das matrículas ativas:
     // expires_at = started_at + nova duração. Vem antes do cronograma, que
     // depende da expiração de cada aluno.
-    const durationChanged = updates.duration_days !== undefined && updates.duration_days !== existing.duration_days;
+    const recalculated = new Set<string>();
     if (durationChanged) {
-      try {
-        await recalcEnrollmentExpirations(supabase, id, Number(finalDurationDays));
-      } catch (err) {
+      const failures = await recalcEnrollmentExpirations(supabase, id, Number(finalDurationDays), admin.id, recalculated).catch((err) => {
         void logSystemError({ source: "api.admin.jornadas.recalc_expirations", error: err, request, metadata: { jornadaId: id } });
-      }
+        return -1;
+      });
+      if (failures) return NextResponse.json({ ok: false, message: `A nova duração não foi concluída: o prazo de ${failures > 0 ? `${failures} matrícula(s)` : "matrículas"} não pôde ser atualizado. A duração anterior foi mantida na Jornada; salve a alteração novamente para concluir.` }, { status: 500 });
     }
 
     // Recálculo dos cronogramas futuros quando a data-limite muda (exam_date ou
@@ -639,6 +657,12 @@ export async function PATCH(
       } catch (err) {
         void logSystemError({ source: "api.admin.jornadas.recalc_schedules", error: err, request, metadata: { jornadaId: id } });
       }
+    }
+    if (durationChanged) {
+      const { error: durationError } = await supabase.from("jornadas").update(termUpdates).eq("id", id);
+      if (durationError) throw durationError;
+      // Matrícula criada durante o recálculo ainda nasceu com a duração anterior.
+      await recalcEnrollmentExpirations(supabase, id, Number(finalDurationDays), admin.id, recalculated);
     }
 
     void logAdminAction({ adminUserId: admin.id, action: updates.status === "archived" ? "admin.jornada.archived" : "admin.jornada.updated", entityType: "jornada", entityId: id, request, metadata: { fields: Object.keys(updates), ...(releaseModeChange ? { release_mode_from: releaseModeChange.from, release_mode_to: releaseModeChange.to } : {}) } });

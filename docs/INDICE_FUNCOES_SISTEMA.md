@@ -17,6 +17,13 @@
 - **Link de primeira senha:** `getFirstAccessLink` em `lib/server/eventEnrollment.ts`, compartilhado entre Eventos e Jornadas.
 - **Teste:** `tests/cadastro-concessao-acessos.spec.ts`. Regras: `docs/Sprint-integridade-cadastral-e-concessao-de-acessos.md`.
 
+### Etapa 2 — direitos de acesso (implementada em 01/01/2027, concorrência corrigida em 02/01/2027; publicação autorizada em 02/01/2027; migration não autorizada; homologação do proprietário pendente)
+
+- **Cálculo do acesso:** `app/lib/server/hotmart/accessRights.ts` — `applyJornadaRights`, `applyEventRights`, `evaluateExistingEnrollment` (recompra), `coveredTerm` (prazo efetivo), `recordAdminRight`, `restoreAdminRight`, `isAdministrativeRestriction`, `hasEarlierCommercialRight` e `updateRightTerms`.
+- **Operações simultâneas:** no mesmo arquivo, `writeEnrollment` e `writeParticipant` (gravação condicional) e `pauseBeforeRetry`. Toda gravação da situação de uma matrícula ou participação feita pela Hotmart ou pelo Admin passa por elas.
+- **Concessão e mudança financeira:** `processor.ts` — `grantJornada`, `grantEvent`, `changeCommercialRight`, `applyFinancialState`, `syncJornadaSchedule`, `resumeJornadaSchedule` (renovação), `hasPreviousChargeback`, `isPossibleInstallment`, `withdrawDuplicateRight`, `closeFinancialState`, `settleConcurrentFinancialState` e `recoverFinancialState` (retomada pelo painel).
+- **Painel:** `accessRightsSummary` e `canReprocessTransaction` em `app/admin/configuracoes/hotmart/page-client.tsx`.
+
 ## Filtros compartilhados e seleção de questões do Simulado (30/12/2026; publicação autorizada em 31/12/2026; homologação do proprietário pendente)
 
 - **Controles de filtro (Banco, Revisar e Simulado):** `app/components/questions/QuestionFilterControls.tsx` (`QuestionSearchField`, `SimpleSelectDropdown`, `SubjectFilterDropdown`, `TopicFilterDropdown`, `BoardFilterDropdown`, `OrgaoFilterDropdown`, `YearFilterDropdown`, `DifficultyFilterDropdown`, `MissingTopicsFilter`, `SelectedFilterTags`). Substitui as versões locais citadas em seções anteriores.

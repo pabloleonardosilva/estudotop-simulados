@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/server/authGuard";
 import { createSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 import { getHotmartReadiness } from "@/app/lib/server/hotmart/config";
+import { INSTALLMENT_REVIEW, isUnidentifiedInstallment } from "@/app/lib/server/hotmart/processor";
 import { HOTMART_UCODE_PATTERN, HotmartProductLookupError, lookupHotmartProductByUcode } from "@/app/lib/server/hotmart/products";
 import { HotmartProductionCatalogError, lookupHotmartProductionProductByUcode } from "@/app/lib/server/hotmart/productionCatalog";
 
@@ -11,20 +12,26 @@ export async function GET(request: Request) {
   const supabase = createSupabaseAdminClient();
   const [{ data: mappings, error: mappingsError }, enhancedTransactions, { data: history, error: historyError }] = await Promise.all([
     supabase.from("hotmart_product_mappings").select("id,hotmart_product_ucode,hotmart_product_id,hotmart_product_name,destination_type,jornada_id,event_id,status,created_at,jornadas:jornada_id(title),simulado_events:event_id(name)").order("created_at", { ascending: false }),
-    supabase.from("hotmart_transactions").select("id,transaction_code,hotmart_product_ucode,product_name_snapshot,buyer_email,buyer_document,buyer_phone,purchase_status,processing_status,processing_error_code,processing_error_message,refund_request_state,amount,currency,created_at,purchase_approved_at,purchase_created_at,student_id,destination_type,jornada_id,event_id,possible_duplicate_student_id,duplicate_match_reason,resolved_at,students:student_id(name,email,cpf,phone),possible_duplicate:possible_duplicate_student_id(name,email,cpf,phone),jornadas:jornada_id(title,duration_days,duration_months),simulado_events:event_id(name),hotmart_access_links(id,current_origin,access_state,student_jornada_id,event_participant_id,access_started_at,access_expires_at,student_jornadas:student_jornada_id(started_at,expires_at,status),simulado_event_participants:event_participant_id(access_status))").order("created_at", { ascending: false }).limit(100),
+    supabase.from("hotmart_transactions").select("id,transaction_code,hotmart_product_ucode,product_name_snapshot,buyer_email,buyer_document,buyer_phone,purchase_status,payment_type,processing_status,processing_error_code,processing_error_message,refund_request_state,amount,currency,created_at,purchase_approved_at,purchase_created_at,student_id,destination_type,jornada_id,event_id,possible_duplicate_student_id,duplicate_match_reason,resolved_at,students:student_id(name,email,cpf,phone),possible_duplicate:possible_duplicate_student_id(name,email,cpf,phone),jornadas:jornada_id(title,duration_days,duration_months),simulado_events:event_id(name),hotmart_access_links(id,current_origin,access_state,block_reason,student_jornada_id,event_participant_id,access_started_at,access_expires_at,student_jornadas:student_jornada_id(started_at,expires_at,status,access_origin,commercial_block_reason),simulado_event_participants:event_participant_id(access_status,access_origin,source,commercial_block_reason))").order("created_at", { ascending: false }).limit(100),
     supabase.from("hotmart_history").select("id,action,actor_type,transaction_id,student_id,created_at,metadata").order("created_at", { ascending: false }).limit(100),
   ]);
   let transactions: unknown = enhancedTransactions.data;
   let transactionsError = enhancedTransactions.error;
   let adminWorkflowsReady = true;
   if (transactionsError) {
-    const fallback = await supabase.from("hotmart_transactions").select("id,transaction_code,hotmart_product_ucode,product_name_snapshot,buyer_email,buyer_document,buyer_phone,purchase_status,processing_status,processing_error_code,processing_error_message,amount,currency,created_at,purchase_approved_at,purchase_created_at,student_id,destination_type,jornada_id,event_id,students:student_id(name,email,cpf,phone),jornadas:jornada_id(title,duration_days,duration_months),simulado_events:event_id(name),hotmart_access_links(id,current_origin,access_state,student_jornada_id,event_participant_id,access_started_at,access_expires_at,student_jornadas:student_jornada_id(started_at,expires_at,status),simulado_event_participants:event_participant_id(access_status))").order("created_at", { ascending: false }).limit(100);
+    const fallback = await supabase.from("hotmart_transactions").select("id,transaction_code,hotmart_product_ucode,product_name_snapshot,buyer_email,buyer_document,buyer_phone,purchase_status,payment_type,processing_status,processing_error_code,processing_error_message,amount,currency,created_at,purchase_approved_at,purchase_created_at,student_id,destination_type,jornada_id,event_id,students:student_id(name,email,cpf,phone),jornadas:jornada_id(title,duration_days,duration_months),simulado_events:event_id(name),hotmart_access_links(id,current_origin,access_state,block_reason,student_jornada_id,event_participant_id,access_started_at,access_expires_at,student_jornadas:student_jornada_id(started_at,expires_at,status,access_origin,commercial_block_reason),simulado_event_participants:event_participant_id(access_status,access_origin,source,commercial_block_reason))").order("created_at", { ascending: false }).limit(100);
     transactions = fallback.data;
     transactionsError = fallback.error;
     adminWorkflowsReady = false;
   }
   if (mappingsError || transactionsError || historyError) return NextResponse.json({ ok: false, message: "Não foi possível carregar a integração Hotmart." }, { status: 500 });
   const readiness = getHotmartReadiness();
+  // Notificação recebida cujo processamento foi interrompido: o Admin pode concluí-la sem esperar o reenvio da Hotmart.
+  const { data: unfinished } = await supabase.from("hotmart_webhook_events").select("transaction_code").or("processed_at.is.null,processing_status.eq.failed,processing_status.eq.processing");
+  const interrupted = new Set((unfinished || []).map((item) => item.transaction_code));
+  transactions = ((transactions || []) as Array<{ transaction_code: string; payment_type: string | null; processing_status: string; purchase_status: string; processing_error_code: string | null }>)
+    .map((item) => (!item.processing_error_code && isUnidentifiedInstallment(item) ? { ...item, processing_error_code: INSTALLMENT_REVIEW.errorCode, processing_error_message: INSTALLMENT_REVIEW.errorMessage } : item))
+    .map((item) => (interrupted.has(item.transaction_code) ? { ...item, interrupted: true } : item));
   return NextResponse.json({ ok: true, message: "Integração Hotmart carregada.", configured: readiness.hottok, readiness, admin_workflows_ready: adminWorkflowsReady, mappings: mappings || [], transactions: transactions || [], history: history || [] });
 }
 

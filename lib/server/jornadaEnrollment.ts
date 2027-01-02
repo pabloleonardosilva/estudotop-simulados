@@ -19,7 +19,7 @@ export function isAccountRestricted(student: { status: string } | null, profile:
   return student.status !== "pending" || !profile.must_change_password;
 }
 
-type EnrollmentEmailInput = { enrollmentId: string; studentName: string | null; link: FirstAccessLink | null; accountApproved?: boolean; purchasedProduct?: string };
+type EnrollmentEmailInput = { enrollmentId: string; studentName: string | null; link: FirstAccessLink | null; accountApproved?: boolean; purchasedProduct?: string; renewed?: boolean };
 
 /** Dados reais da matrícula gravada. Falha se a Jornada tem Simulados e a matrícula está sem cronograma. */
 export async function loadJornadaEnrollmentEmail(supabase: SupabaseClient, input: EnrollmentEmailInput) {
@@ -49,7 +49,7 @@ export async function loadJornadaEnrollmentEmail(supabase: SupabaseClient, input
   const appUrl = getPublicAppUrl();
   const title = jornada.title as string;
   return {
-    subject: `Matrícula confirmada — ${title.replace(/\s+/g, " ").trim()}`,
+    subject: `Matrícula ${input.renewed ? "renovada" : "confirmada"} — ${title.replace(/\s+/g, " ").trim()}`,
     props: {
       studentName: input.studentName?.trim() || "aluno",
       jornadaTitle: title,
@@ -61,6 +61,7 @@ export async function loadJornadaEnrollmentEmail(supabase: SupabaseClient, input
       schedule,
       purchasedProduct: input.purchasedProduct,
       accountApproved: input.accountApproved,
+      renewed: input.renewed,
       loginUrl: `${appUrl}/login`,
       ctaUrl: input.link ? `${appUrl}/primeiro-acesso?token=${encodeURIComponent(input.link.token)}` : `${appUrl}/login`,
       linkValidity: input.link ? validityLabel(input.link.expiresAt) : "",
